@@ -529,7 +529,12 @@ async function locateApis({ packageDir, setSpinner, hint = '', languages = ['jav
       ].join('\n')
     : '';
   const prompt = loadPrompt('detect-endpoints', { findingsSection, hintSection });
-  const result = await runAI(prompt, packageDir, { setSpinner, label: 'detect-endpoints' });
+  let runError = null;
+  const result = await runAI(prompt, packageDir, {
+    setSpinner,
+    label: 'detect-endpoints',
+    onError: (err) => { runError = err; },
+  });
   const parsed = extractJson(result, { requireKey: 'apis' });
   // `repoKind` is what the model says the repo IS when it found no API in
   // it. The deterministic docs check has already caught the clear-cut
@@ -539,6 +544,19 @@ async function locateApis({ packageDir, setSpinner, hint = '', languages = ['jav
     apis: parsed?.apis || [],
     repoKind: typeof parsed?.repoKind === 'string' ? parsed.repoKind : 'unknown',
     repoKindReason: typeof parsed?.repoKindReason === 'string' ? parsed.repoKindReason : '',
+    // An errored run that still answered (a turn cap hit after the JSON) is a result, not a failure.
+    error: parsed ? null : runError,
+  };
+}
+
+/**
+ * What to say when the agent failed before answering the scan. Without it
+ * the empty result read as "we couldn't find any APIs", which blamed the repo.
+ */
+export function scanFailedMessage(error) {
+  return {
+    headline: 'Your agent stopped before it could look through your code.',
+    details: [`It said: ${String(error).trim()}`],
   };
 }
 
@@ -1564,7 +1582,12 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
         : [`  We're looking through your code to find every endpoint and detect the framework.`],
     });
 
-    const { apis, repoKind, repoKindReason } = await locateApis({ packageDir, setSpinner, hint, languages: setupLanguages });
+    const { apis, repoKind, repoKindReason, error: scanError } = await locateApis({ packageDir, setSpinner, hint, languages: setupLanguages });
+    if (scanError) {
+      debug.log('generate-oas.scan-error', { message: String(scanError).slice(0, 200), hint: !!hint });
+      const { headline, details } = scanFailedMessage(scanError);
+      fatalError(headline, details);
+    }
     if (apis.length === 0) debug.log('generate-oas.no-apis', { repoKind, repoKindReason, hint: !!hint });
 
     // Cross-reference each detected API with .restless/settings.json. Match by

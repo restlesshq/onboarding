@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { noApiFoundMessage } from '../steps/generate-oas.js';
+import { noApiFoundMessage, scanFailedMessage } from '../steps/generate-oas.js';
 
 const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
@@ -34,5 +34,13 @@ describe('noApiFoundMessage', () => {
     const { lines } = noApiFoundMessage({ repoKind: 'docs' });
     expect(lines).toHaveLength(4);
     expect(lines[1]).toBe('');
+  });
+});
+
+describe('scanFailedMessage', () => {
+  it('blames the agent run, not the repo, and quotes what the agent said', () => {
+    const { headline, details } = scanFailedMessage('  API Error: 400 this model is not supported\n');
+    expect(headline).toBe('Your agent stopped before it could look through your code.');
+    expect(details).toEqual(['It said: API Error: 400 this model is not supported']);
   });
 });
