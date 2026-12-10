@@ -514,7 +514,7 @@ async function pickTestCurl({ oasFullPath, baseUrl, packageDir, setSpinner }) {
  * picking "Other" in the picker), inject it as a "user hint" section so the
  * AI narrows its search.
  */
-async function locateApis({ packageDir, setSpinner, hint = '', languages = ['javascript'] }) {
+export async function locateApis({ packageDir, setSpinner, hint = '', languages = ['javascript'] }) {
   const findingsSection = buildFindingsSection(packageDir, languages);
   const hintSection = hint
     ? [
@@ -529,8 +529,14 @@ async function locateApis({ packageDir, setSpinner, hint = '', languages = ['jav
       ].join('\n')
     : '';
   const prompt = loadPrompt('detect-endpoints', { findingsSection, hintSection });
-  const result = await runAI(prompt, packageDir, { setSpinner, label: 'detect-endpoints' });
+  let runError = null;
+  const result = await runAI(prompt, packageDir, {
+    setSpinner,
+    label: 'detect-endpoints',
+    onError: (err) => { runError = err; },
+  });
   const parsed = extractJson(result, { requireKey: 'apis' });
+  const ranOutOfTurns = !parsed && TURN_CAP.test(String(runError || ''));
   // `repoKind` is what the model says the repo IS when it found no API in
   // it. The deterministic docs check has already caught the clear-cut
   // cases before this pass; this is the model's read on everything else,
@@ -539,6 +545,23 @@ async function locateApis({ packageDir, setSpinner, hint = '', languages = ['jav
     apis: parsed?.apis || [],
     repoKind: typeof parsed?.repoKind === 'string' ? parsed.repoKind : 'unknown',
     repoKindReason: typeof parsed?.repoKindReason === 'string' ? parsed.repoKindReason : '',
+    // An errored run that still answered is a result. One that ran out of turns did look,
+    // and a hint can narrow it, so only a run that never got going is an error.
+    ranOutOfTurns,
+    error: parsed || ranOutOfTurns ? null : runError,
+  };
+}
+
+const TURN_CAP = /maximum number of turns/i;
+
+/**
+ * What to say when the agent failed before answering the scan. Without it
+ * the empty result read as "we couldn't find any APIs", which blamed the repo.
+ */
+export function scanFailedMessage(error) {
+  return {
+    headline: 'Your agent stopped before it could look through your code.',
+    details: [`It said: ${String(error).trim()}`],
   };
 }
 
@@ -555,7 +578,13 @@ const WRONG_REPO_KINDS = {
  * The lines above the empty-result picker, and the question it asks.
  * Exported for the test; the picker itself needs a terminal.
  */
-export function noApiFoundMessage({ repoKind, repoKindReason = '', cliName = CLI_NAME } = {}) {
+export function noApiFoundMessage({ repoKind, repoKindReason = '', cliName = CLI_NAME, ranOutOfTurns = false } = {}) {
+  if (ranOutOfTurns) {
+    return {
+      lines: [`  ${yellow('!')} ${bold('The scan ran out of turns before it finished.')}`],
+      question: 'Can you point us at the API, so we can look there first?',
+    };
+  }
   const what = WRONG_REPO_KINDS[repoKind];
   if (!what) {
     return { lines: [], question: "We couldn't find any APIs. Can you point us at one?" };
@@ -1564,7 +1593,12 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
         : [`  We're looking through your code to find every endpoint and detect the framework.`],
     });
 
-    const { apis, repoKind, repoKindReason } = await locateApis({ packageDir, setSpinner, hint, languages: setupLanguages });
+    const { apis, repoKind, repoKindReason, ranOutOfTurns, error: scanError } = await locateApis({ packageDir, setSpinner, hint, languages: setupLanguages });
+    if (scanError) {
+      debug.log('generate-oas.scan-error', { message: String(scanError).slice(0, 200), hint: !!hint });
+      const { headline, details } = scanFailedMessage(scanError);
+      fatalError(headline, details);
+    }
     if (apis.length === 0) debug.log('generate-oas.no-apis', { repoKind, repoKindReason, hint: !!hint });
 
     // Cross-reference each detected API with .restless/settings.json. Match by
@@ -1596,7 +1630,7 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
     // Empty result: say what the repo looks like instead, when the model
     // could tell. "We couldn't find any APIs" in a docs repo reads as our
     // failure; "this is a documentation site" is the actual situation.
-    const empty = apis.length === 0 ? noApiFoundMessage({ repoKind, repoKindReason }) : null;
+    const empty = apis.length === 0 ? noApiFoundMessage({ repoKind, repoKindReason, ranOutOfTurns }) : null;
     if (empty?.lines.length) {
       update({ status: 'active', activeSub: 0, message: empty.lines });
     }
