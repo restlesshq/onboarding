@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { execSync } from 'child_process';
 import { findGitRoot, resolveProjectDirs, relativePackagePath, isGitIgnored } from '../lib/project.js';
@@ -7,7 +8,7 @@ import { findGitRoot, resolveProjectDirs, relativePackagePath, isGitIgnored } fr
 describe('findGitRoot', () => {
   it('finds the git root when inside a git repo', () => {
     // Create a temp git repo to test with
-    const tmpDir = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
     execSync('git init', { cwd: tmpDir, stdio: 'pipe' });
     const subDir = path.join(tmpDir, 'packages', 'api');
     execSync(`mkdir -p "${subDir}"`);
@@ -34,7 +35,7 @@ describe('resolveProjectDirs', () => {
   // it next to that package's package.json, so the same repo ended up with a
   // different settings file depending on where you invoked the CLI.
   it('puts rootDir at the git root even when cwd is a package with its own package.json', () => {
-    const monorepo = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+    const monorepo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
     execSync('git init', { cwd: monorepo, stdio: 'pipe' });
     const sub = path.join(monorepo, 'packages', 'sub');
     execSync(`mkdir -p "${sub}"`);
@@ -48,7 +49,7 @@ describe('resolveProjectDirs', () => {
   });
 
   it('resolves to the same rootDir from anywhere in the repo', () => {
-    const monorepo = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+    const monorepo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
     execSync('git init', { cwd: monorepo, stdio: 'pipe' });
     const pkg = path.join(monorepo, 'packages', 'app');
     const leaf = path.join(pkg, 'src', 'routes');
@@ -64,7 +65,7 @@ describe('resolveProjectDirs', () => {
   });
 
   it('falls back to git root when no package.json exists between cwd and git root', () => {
-    const repo = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
     execSync('git init', { cwd: repo, stdio: 'pipe' });
     const sub = path.join(repo, 'src');
     execSync(`mkdir -p "${sub}"`);
@@ -80,7 +81,7 @@ describe('resolveProjectDirs', () => {
     // If the user runs from inside a git repo and there's a package.json
     // ABOVE the git root, we must NOT pick it - that'd write `.restless/`
     // outside the repo.
-    const outer = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+    const outer = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
     fs.writeFileSync(path.join(outer, 'package.json'), '{}'); // package.json above git root
     const repo = path.join(outer, 'inner-repo');
     execSync(`mkdir -p "${repo}"`);
@@ -106,7 +107,7 @@ describe('relativePackagePath', () => {
 
 describe('isGitIgnored', () => {
   it('distinguishes ignored from unignored files in a repo', () => {
-    const tmpDir = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
     execSync('git init', { cwd: tmpDir, stdio: 'pipe' });
     // Neutralize any global excludes file - a developer machine that
     // globally ignores `.env*` would otherwise flip the .env.local case.
@@ -122,7 +123,7 @@ describe('isGitIgnored', () => {
   });
 
   it('returns null outside a git repo', () => {
-    const tmpDir = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
     fs.writeFileSync(path.join(tmpDir, '.env'), 'x\n');
     expect(isGitIgnored(path.join(tmpDir, '.env'), tmpDir)).toBe(null);
     execSync(`rm -rf "${tmpDir}"`);

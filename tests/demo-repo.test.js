@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { execSync } from 'child_process';
 import {
@@ -16,7 +17,7 @@ import { DEMO_REPO_HTTPS_URL, DEMO_REPO_SSH_URL } from '../lib/config.js';
 const tmpDirs = [];
 
 function tmpDir() {
-  const dir = fs.realpathSync(execSync('mktemp -d', { encoding: 'utf8' }).trim());
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-test-')));
   tmpDirs.push(dir);
   return dir;
 }
