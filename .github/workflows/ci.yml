@@ -31,13 +31,14 @@ jobs:
       # Report every version's result, so one failure does not hide the others.
       fail-fast: false
       matrix:
-        # 20 is the floor we can exercise: vitest runs on ^20 || ^22 || >=24,
-        # while package.json declares engines >=18. The runtime dependencies do
-        # support 18, so that claim is not wrong, just not verifiable here.
-        node: [20, 22, 24]
+        node:
+          - 22 # `lts/-1` no longer reaches Node 22
+          - lts/-1
+          - lts/*
+          - latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -61,10 +62,10 @@ jobs:
     # the first time it imports something from there. Pack it, install it
     # somewhere clean, and run it the way a user would.
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       # No npm ci: there is no build or prepack step, so the tarball is built
