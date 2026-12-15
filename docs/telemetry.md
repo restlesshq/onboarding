@@ -81,7 +81,7 @@ name one. Delete that file and you become a new machine.
 ## Linked to your account
 
 When you sign in to Restless from the CLI (the browser step in `init`, `context`
-and `init cli`), the CLI hands the sign-in your per-machine ID. Once you approve
+and `init:cli`), the CLI hands the sign-in your per-machine ID. Once you approve
 it, we record that this ID belongs to your account. From then on, the usage data
 from this machine, past runs and future ones, can be read as yours by Restless
 staff. That's how we can see where *your* setup got stuck and reach out.

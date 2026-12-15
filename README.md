@@ -274,12 +274,14 @@ there's no five-minute window: a note about this morning's call still lands.
 
 # A feedback command in your own CLI
 
-If you ship a CLI for your API, `init cli` gives it a `feedback` command, so its
+If you ship a CLI for your API, `init:cli` gives it a `feedback` command, so its
 users (and the coding agents driving it) can tell you what confused them:
 
 ```
-$ npx restless init cli
+$ npx restless init:cli
 ```
+
+(`npx restless init cli`, with a space, runs the same command.)
 
 Run it in your CLI's repo. It finds the CLI (a Node package with a `bin`, or a
 Go, Python, Rust or Ruby one; in a monorepo it asks which, or takes
@@ -308,6 +310,71 @@ CLI that already has the command changes nothing.
 Under a coding agent it doesn't spawn a second AI: it prints the steps, filled
 in for your project, for the agent you're using to do in the open.
 
+# MCP Events
+
+Your backend pushes an event to Restless, and Restless delivers it to the AI
+agents connected through your project's docs MCP server. One command sets it up:
+
+```
+npx restless init:events
+```
+
+(`npx restless init events`, with a space, runs the same command.)
+
+It does three things:
+
+1. **Declares your event types and turns the feature on.** It asks for each
+   type's name, whether it is per-user or broadcast, and an optional
+   description. It reads what the project already has first, merges, shows you
+   the difference, and asks before changing anything. Re-running is safe: types
+   you don't mention are kept, and if nothing changed, nothing is sent.
+2. **Writes a `restlessEmit()` helper** into your project (`restless-emit.ts` or
+   `.js`, next to your source). It has no dependencies, reads its credentials
+   from the environment, and never throws, so a failed push can't break the
+   request that emitted it. An existing helper is left alone unless you pass
+   `--force`. JavaScript and TypeScript projects only for now; in any other
+   language the prompt in step 3 has your agent write the helper.
+3. **Prints a prompt for your coding agent** that explains the helper and asks
+   it to call `restlessEmit(...)` where each event happens. Nothing calls the
+   helper until you (or your agent) wire it in; the helper carries a
+   `TODO: call restlessEmit(...)` marker until then.
+
+```js
+await restlessEmit({ name: 'order.shipped', recipient: user.email, data: { orderId: 123 } });
+```
+
+A per-user event needs `recipient`: the email that user signs into your docs
+with. A broadcast event goes to every connected agent and takes no recipient.
+
+Under a coding agent it prints the same prompt addressed to that agent, and it
+will not change your project without `--yes`.
+
+It needs two environment variables, both for this command and for your server
+at runtime:
+
+ - `RESTLESS_API_KEY` - a Restless API key (starts with `rk_`), created under
+   Account > API keys in the dashboard. This is not the `RESTLESS_KEY` write key
+   the SDK uses. Keep it out of git. The command reads it from your shell, or
+   from your project's `.env`, and never prints it.
+ - `RESTLESS_PROJECT` - your project's slug. If it isn't set, the command uses
+   your only project, or asks which one.
+
+| option | what it does |
+| ------ | ------------ |
+| `--type <name[=description]>` | Declare a per-user event type. Repeatable. |
+| `--broadcast <name[=description]>` | Declare a broadcast event type. Repeatable. |
+| `--project <slug>` | Which project. Overrides `RESTLESS_PROJECT`. |
+| `--yes` | Apply the change without asking. Required when nobody can answer (a coding agent, CI, `--json`); without it the command shows the difference, changes nothing, and exits 1. |
+| `--dir <path>` | The directory that owns your server code, in a monorepo. |
+| `--no-scaffold` | Don't write the helper. |
+| `--force` | Rewrite a helper that already exists. |
+| `--prompt-file <file>` | Also save the agent prompt to a file. |
+| `--json` | Print one JSON object (including the prompt) instead of text. Never prompts. |
+
+```
+npx restless init:events --type "order.shipped=An order shipped" --broadcast api.maintenance --yes
+```
+
 # Privacy
 
  - The setup will use AI, but won't use it without asking first.
@@ -328,7 +395,7 @@ in for your project, for the agent you're using to do in the open.
  - `npx restless feedback` sends only what you typed (the message, any
    `--context`, the email if you gave one) plus the request id, and at a terminal
    it shows you all of that and asks before sending.
- - `npx restless init cli` reads your CLI's repo locally, like `init`. The
+ - `npx restless init:cli` reads your CLI's repo locally, like `init`. The
    feedback command it adds sends only what your users type, plus your CLI's
    name and version.
  - If a run fails, or finishes without getting you fully set up (the SDK never

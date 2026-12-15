@@ -19,6 +19,9 @@ describe('argument handling', () => {
     expect(isInitCli(['node', 'restless', 'setup', 'cli', '--yes'])).toBe(true);
     expect(isInitCli(['node', 'restless', 'init'])).toBe(false);
     expect(isInitCli(['node', 'restless', 'init', '--dir', 'cli'])).toBe(false);
+    expect(isInitCli(['node', 'restless', 'init:cli'])).toBe(true);
+    expect(isInitCli(['node', 'restless', 'setup:cli', '--yes'])).toBe(true);
+    expect(isInitCli(['node', 'restless', 'init:events'])).toBe(false);
   });
 
   it('reads its flags', () => {
@@ -202,6 +205,6 @@ describe('the command, end to end', () => {
     const res = await run([]);
     expect(res.status).toBe(1);
     expect(res.out).toContain('• store (Store)');
-    expect(res.out).toContain('init cli --project <slug>');
+    expect(res.out).toContain('init:cli --project <slug>');
   });
 });

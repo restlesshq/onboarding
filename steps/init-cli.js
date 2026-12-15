@@ -4,7 +4,7 @@ import { spawnSync, execFileSync } from 'child_process';
 import { bold, dim, green, red, cyan, yellow, singleSelect, askYesNo, startSpinner } from '../lib/ui.js';
 import { runAI, loadPrompt, setProvider } from '../lib/ai.js';
 import { CLI_NAME } from '../lib/config.js';
-import { flagValue } from '../lib/args.js';
+import { flagValue, initSubcommand } from '../lib/args.js';
 import { findGitRoot } from '../lib/project.js';
 import { isInteractive, isAgent, detectAgent, agentLabel } from '../lib/env.js';
 import { claudeSignedOut } from '../lib/claude-auth.js';
@@ -24,7 +24,7 @@ import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
 
 /**
- * `restless init cli`: add a `feedback` command to the user's own CLI, so
+ * `restless init:cli` (also `init cli`): add a `feedback` command to the user's own CLI, so
  * its users can tell the API's maintainers what confused them. oclif CLIs get
  * the plugin, other Node CLIs the core package, and Go, Python, Rust and Ruby
  * CLIs a native command that calls the feedback endpoint directly.
@@ -66,9 +66,9 @@ const NATIVE = {
   },
 };
 
-/** True when the second word selects this command: `init cli`, `setup cli`, `supercharge cli`. */
+/** True when argv selects this command: `init:cli`, `init cli`, or either under an init alias (`setup:cli`). */
 export function isInitCli(argv) {
-  return ['init', 'setup', 'supercharge'].includes(argv[2]) && argv[3] === 'cli';
+  return initSubcommand(argv, ['cli']) !== null;
 }
 
 export function parseInitCliArgs(argv) {
@@ -195,7 +195,7 @@ async function chooseProject(argv, cli, status) {
 
   const session = await signIn(signInOpts);
   if (!session.ok) {
-    reportSignInFailure(session, { retry: 'init cli' });
+    reportSignInFailure(session, { retry: 'init:cli' });
     telemetry.recordError('account-claim-failed');
     return null;
   }
@@ -204,7 +204,7 @@ async function chooseProject(argv, cli, status) {
     clearAccountToken();
     const fresh = await signIn(signInOpts);
     if (!fresh.ok) {
-      reportSignInFailure(fresh, { retry: 'init cli' });
+      reportSignInFailure(fresh, { retry: 'init:cli' });
       telemetry.recordError('account-claim-failed');
       return null;
     }
@@ -219,7 +219,7 @@ async function chooseProject(argv, cli, status) {
       console.log(dim('  Projects on your account:'));
       for (const p of picked.projects) console.log(`    ${dim('•')} ${p.slug || p.projectId} ${dim(`(${p.name || p.slug})`)}`);
       console.log('');
-      console.log(dim(`  Re-run with ${cyan(`npx ${CLI_NAME} init cli --project <slug>`)}${'\x1b[2m'}.`));
+      console.log(dim(`  Re-run with ${cyan(`npx ${CLI_NAME} init:cli --project <slug>`)}${'\x1b[2m'}.`));
     }
     console.log('');
     telemetry.recordError('unknown');
@@ -308,7 +308,7 @@ export async function runInitCli({ argv = process.argv, cwd = process.cwd(), dep
     return fail('agent-unavailable', 'This needs Claude Code or Codex, signed in.', [
       'Install one: npm install -g @anthropic-ai/claude-code (then run claude and /login),',
       'or npm install -g @openai/codex (then codex login).',
-      `Then re-run npx ${CLI_NAME} init cli.`,
+      `Then re-run npx ${CLI_NAME} init:cli.`,
     ]);
   }
   setProvider(provider.id);

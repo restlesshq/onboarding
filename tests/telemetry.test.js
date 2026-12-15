@@ -127,6 +127,20 @@ describe('the payload carries only allowlisted values', () => {
     }
   });
 
+  it('reports the init:<thing> commands the same in colon and spaced form', async () => {
+    const cases = [
+      [['init:cli'], 'init-cli'], [['setup:cli'], 'init-cli'],
+      [['init:events'], 'init-events'], [['init', 'events'], 'init-events'],
+      [['init:/Users/me/secret'], 'unknown'],
+    ];
+    for (const [words, expected] of cases) {
+      const t = await fresh({ RESTLESS_TELEMETRY_FORCE: '1' }, { argv: ['node', 'restless', ...words] });
+      t.telemetry.init({ argv: process.argv });
+      expect(t.telemetry.buildPayload({}).command).toBe(expected);
+      t.restore();
+    }
+  });
+
   it('keeps allowlisted flag names and drops their values and unlisted flags', async () => {
     const t = await fresh(
       { RESTLESS_TELEMETRY_FORCE: '1' },
