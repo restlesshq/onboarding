@@ -14,7 +14,7 @@ import {
   listProjects, getEventsConfig, putEventsConfig,
 } from '../lib/restless-api.js';
 import {
-  PROJECT_ENV, validateType, parseTypeFlag, flagValues, normalizeConfig, mergeTypes,
+  PROJECT_ENV, RUNTIME_KEY_ENV, oneLine, validateType, parseTypeFlag, flagValues, normalizeConfig, mergeTypes,
   diffConfig, readEnvValue, pickProject, detectHelperTarget, renderHelper, buildEventsPrompt,
 } from '../lib/events.js';
 import * as debug from '../lib/debug.js';
@@ -88,6 +88,7 @@ export function eventsUsage(cli = CLI_NAME) {
     ...EVENTS_FLAGS.map(([name, hint]) => `    ${cyan(name.padEnd(width))}  ${dim(hint)}`),
     '',
     `  Needs a Restless API key in ${cyan(API_KEY_ENV)} ${dim(`(create one at ${API_KEYS_URL})`)}.`,
+    `  That key is for this command only. Your server sends events with ${cyan(RUNTIME_KEY_ENV)}.`,
     '',
   ].join('\n');
 }
@@ -136,10 +137,13 @@ function printDiff(diff, slug) {
   if (diff.enabling) console.log(`    ${green('+')} Turn MCP Events on`);
   for (const change of diff.changes) {
     const { type } = change;
-    const tail = `${dim(`(${kindLabel(type)})`)}${type.description ? dim(`  ${type.description}`) : ''}`;
-    if (change.status === 'added') console.log(`    ${green('+')} ${bold(type.name)} ${tail}`);
-    else if (change.status === 'changed') console.log(`    ${yellow('~')} ${bold(type.name)} ${tail} ${dim(`[${change.fields.join(', ')} changed]`)}`);
-    else console.log(`    ${dim('=')} ${type.name} ${tail}`);
+    // Types already on the project were stored by someone else: flatten
+    // them before they reach the terminal.
+    const name = oneLine(type.name);
+    const tail = `${dim(`(${kindLabel(type)})`)}${type.description ? dim(`  ${oneLine(type.description)}`) : ''}`;
+    if (change.status === 'added') console.log(`    ${green('+')} ${bold(name)} ${tail}`);
+    else if (change.status === 'changed') console.log(`    ${yellow('~')} ${bold(name)} ${tail} ${dim(`[${change.fields.join(', ')} changed]`)}`);
+    else console.log(`    ${dim('=')} ${name} ${tail}`);
   }
   console.log('');
 }
@@ -177,8 +181,8 @@ async function init({ argv, cwd, env, fetchImpl, ui }) {
   const apiKey = env[API_KEY_ENV] || (envFile ? readEnvValue(envFile, API_KEY_ENV) : null);
   if (!apiKey) {
     throw new CommandError(`No Restless API key found.`, [
-      `Create one at ${API_KEYS_URL}, then set ${API_KEY_ENV} in your shell or your .env file.`,
-      `This is a personal API key (rk_...), not the RESTLESS_KEY write key the SDK uses.`,
+      `Create one at ${API_KEYS_URL}, then set ${API_KEY_ENV} in your shell for this command.`,
+      `This is a personal API key (rk_...), not the RESTLESS_KEY write key the SDK uses. Don't deploy it.`,
     ]);
   }
   if (!looksLikeApiKey(apiKey)) {
@@ -217,7 +221,7 @@ async function init({ argv, cwd, env, fetchImpl, ui }) {
   if (!asJson && current.types.length) {
     console.log('');
     console.log(`  ${bold(slug)} already declares:`);
-    for (const t of current.types) console.log(`    ${dim('•')} ${t.name} ${dim(`(${kindLabel(t)})`)}`);
+    for (const t of current.types) console.log(`    ${dim('•')} ${oneLine(t.name)} ${dim(`(${kindLabel(t)})`)}`);
   }
 
   let incoming = flagTypes;
@@ -259,7 +263,15 @@ async function init({ argv, cwd, env, fetchImpl, ui }) {
   // ── Emit helper ─────────────────────────────────────────────────
   let helper = null;       // what the prompt needs: { variant, helperRel }
   let helperStatus = 'skipped';
-  if (!argv.includes('--no-scaffold')) {
+  if (argv.includes('--no-scaffold')) {
+    // Nothing is written, but a helper from an earlier run is still the
+    // one the prompt should point at.
+    const target = detectHelperTarget(apiDir);
+    if (target && fs.existsSync(target.file)) {
+      helper = { variant: target.variant, helperRel: path.relative(rootDir, target.file) };
+      helperStatus = 'exists';
+    }
+  } else {
     const target = detectHelperTarget(apiDir);
     if (!target) {
       helperStatus = 'unsupported';
@@ -301,7 +313,7 @@ async function init({ argv, cwd, env, fetchImpl, ui }) {
       applied,
       types: next.types.map(toWire),
       helper: { status: helperStatus, file: helper?.helperRel || null },
-      env: [API_KEY_ENV, PROJECT_ENV],
+      env: [RUNTIME_KEY_ENV, PROJECT_ENV],
       promptFile: promptRel,
       prompt,
     }, null, 2));
@@ -310,8 +322,9 @@ async function init({ argv, cwd, env, fetchImpl, ui }) {
 
   console.log('');
   console.log(`  ${bold('Set these wherever your server runs')} ${dim('(never commit the key)')}`);
-  console.log(`    ${cyan(API_KEY_ENV)}=${dim('<your rk_ API key>')}`);
+  console.log(`    ${cyan(RUNTIME_KEY_ENV)}=${dim('<your project write key, the one the SDK uses>')}`);
   console.log(`    ${cyan(PROJECT_ENV)}=${slug}`);
+  console.log(dim(`    ${API_KEY_ENV} was only for this command. Don't deploy it.`));
   console.log('');
   console.log(`  ${bold('Last step: wire it in.')} Nothing calls ${cyan('restlessEmit()')} yet.`);
   const saved = promptRel ? dim(`(also saved to ${promptRel})`) : dim('(--prompt-file <file> saves it)');

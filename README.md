@@ -349,15 +349,17 @@ with. A broadcast event goes to every connected agent and takes no recipient.
 Under a coding agent it prints the same prompt addressed to that agent, and it
 will not change your project without `--yes`.
 
-It needs two environment variables, both for this command and for your server
-at runtime:
+The command and your server use different keys:
 
- - `RESTLESS_API_KEY` - a Restless API key (starts with `rk_`), created under
-   Account > API keys in the dashboard. This is not the `RESTLESS_KEY` write key
-   the SDK uses. Keep it out of git. The command reads it from your shell, or
-   from your project's `.env`, and never prints it.
- - `RESTLESS_PROJECT` - your project's slug. If it isn't set, the command uses
-   your only project, or asks which one.
+ - `RESTLESS_API_KEY` - for this command only. A personal Restless API key
+   (starts with `rk_`), created under Account > API keys in the dashboard. It
+   can reach every project on your account, so set it in your shell when you
+   run the command and do not deploy it to your server. The command never
+   prints it.
+ - `RESTLESS_KEY` - for your server at runtime. The project write key the SDK
+   already uses, which reaches one project. The helper sends events with it.
+ - `RESTLESS_PROJECT` - your project's slug, for both. If it isn't set, the
+   command uses your only project, or asks which one.
 
 | option | what it does |
 | ------ | ------------ |
