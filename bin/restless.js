@@ -50,6 +50,7 @@ import * as telemetry from '../lib/telemetry.js';
 import { renderReport, renderJson, summarize } from '../lib/timings-report.js';
 import { runFeedback, FEEDBACK_FLAGS } from '../lib/feedback.js';
 import { isInitCli, runInitCli } from '../steps/init-cli.js';
+import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
 
 // Initialize debug capture FIRST, before anything else writes to stdout -
 // the stream wrappers need to be in place to record the welcome screen.
@@ -521,7 +522,8 @@ function printHelp() {
   console.log(`  ${bold('Commands')}`);
   const rows = [
     ['init', 'Set up Restless here: scan your code, install the SDK, wire it in'],
-    ['init cli', 'Add a feedback command to your own CLI, so its users can reach you'],
+    ['init:cli', 'Add a feedback command to your own CLI, so its users can reach you'],
+    [INIT_EVENTS, 'Set up MCP Events: declare event types and scaffold restlessEmit()'],
     ['context', 'Read this repo and teach the AI how your API is meant to be used'],
     ['debug <request-id>', 'Inspect a request, ask AI about it, or have it fixed for you'],
     ['feedback <request-id>', "Tell an API's maintainers what was confusing, missing, or broken"],
@@ -567,7 +569,7 @@ function printHelp() {
     console.log(`    ${cyan(name.padEnd(ctxWidth))}  ${dim(hint)}`);
   }
   console.log('');
-  console.log(`  ${bold('Flags for')} ${cyan('init cli')}`);
+  console.log(`  ${bold('Flags for')} ${cyan('init:cli')}`);
   const initCliFlags = [
     ['--project <slug>', 'Which project notes go to (otherwise you pick)'],
     ['--dir <path>', 'Which CLI, in a repo that has several'],
@@ -576,6 +578,12 @@ function printHelp() {
   const initCliWidth = Math.max(...initCliFlags.map(([name]) => name.length));
   for (const [name, hint] of initCliFlags) {
     console.log(`    ${cyan(name.padEnd(initCliWidth))}  ${dim(hint)}`);
+  }
+  console.log('');
+  console.log(`  ${bold('Flags for')} ${cyan(INIT_EVENTS)}`);
+  const eventsWidth = Math.max(...EVENTS_FLAGS.map(([name]) => name.length));
+  for (const [name, hint] of EVENTS_FLAGS) {
+    console.log(`    ${cyan(name.padEnd(eventsWidth))}  ${dim(hint)}`);
   }
   console.log('');
   console.log(`  ${bold('Flags for')} ${cyan('feedback')}`);
@@ -603,11 +611,18 @@ if (command === '--version' || command === '-v' || command === 'version') {
   printHelp();
   await debug.flushAndExit(0);
 } else if (isInitCli(process.argv)) {
-  // ── npx restless init cli ──────────────────────────────────────────────
+  // ── npx restless init:cli (also `init cli`) ────────────────────────────
   // Ahead of the agent branch below, which would otherwise hand an agent the
-  // API-setup playbook. `init cli` has its own agent handoff.
-  setLogoSubtitle(`npx ${CLI_NAME} init cli`);
+  // API-setup playbook. `init:cli` has its own agent handoff.
+  setLogoSubtitle(`npx ${CLI_NAME} init:cli`);
   const code = await runInitCli({ deps: { hasClaude, hasCodex, hasCodexAuth } });
+  await debug.flushAndExit(code);
+} else if (isInitEvents(process.argv)) {
+  // ── npx restless init:events (also `init events`) ──────────────────────
+  // MCP Events setup. Everything lives in `steps/init-events.js`. Setup
+  // commands beyond the main flow are namespaced `init:<thing>`.
+  setLogoSubtitle(`npx ${CLI_NAME} ${INIT_EVENTS}`);
+  const code = await runInitEvents();
   await debug.flushAndExit(code);
 } else if (
   (command === 'init' || command === 'setup' || command === 'supercharge') &&
