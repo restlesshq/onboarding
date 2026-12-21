@@ -129,6 +129,22 @@ it up by hand with the commands above, book a call, or ask questions first.
 
 Want the guided flow instead, with the CLI doing the work? `npx restless init --self-drive`.
 
+# Agent traffic only, with no code changes
+
+Once your API is mapped, setup asks how Restless should see your traffic. Pick
+**Agent traffic only** (or pass `--agent-only`) and it skips installing the SDK
+and testing it: nothing in your code or `.env` changes. Your spec is uploaded,
+you claim the project, and that's it.
+
+Restless then logs the calls agents make to your API through the MCP server it
+hosts for your project. Connect an agent from your project's MCP page, sign in,
+and paste an API key when it asks: each call it makes shows up in your logs,
+redacted the same way the SDK redacts.
+
+Requests that don't go through that MCP server (your own apps, your customers'
+code) aren't logged. Install the SDK when you want those too. A call that
+reaches a server already running the SDK is logged once, by the SDK.
+
 # After you've claimed a project
 
 `npx restless init` stays safe to re-run, and it notices what's already there: an API

@@ -94,14 +94,30 @@ function pickApiEntry(settings, apiRootDir) {
 }
 
 /** Who has the project now and what to do next: the end of both claim paths. */
-function claimedLines({ email, slug }) {
-  return [
+function claimedLines({ email, slug, agentOnly = false }) {
+  const head = [
     `  ${green('✓')} Logged in as ${bold(email)}.`,
     `  ${green('✓')} Project claimed: ${cyan(`${SITE_URL}/api/${slug}`)}`,
     '',
     '',
     `  ${bold('Next steps:')}`,
     '',
+  ];
+  // Nothing to deploy: logs come from calls agents make through the hosted MCP server.
+  if (agentOnly) {
+    return [
+      ...head,
+      `    Connect an agent to your API's MCP server: ${cyan(`${SITE_URL}/api/${slug}/mcp`)}`,
+      `    ${dim('Sign in and paste an API key when it asks. Every call it makes then shows up in your logs.')}`,
+      '',
+      // New projects start unpublished, which keeps the MCP server members-only.
+      `    Publish your docs so your users' agents can connect too: ${cyan(`${SITE_URL}/api/${slug}/portal/access`)}`,
+      `    ${dim("Until then, only your project's members can use the MCP server.")}`,
+      '',
+    ];
+  }
+  return [
+    ...head,
     `    Commit your changes and deploy.`,
     // All one dim line - a cyan `.restless/` inside it would render
     // dim-cyan, which is muddier than just leaving it gray.
@@ -120,6 +136,7 @@ export default async function setupAccount({
   setupKey,
   sessionToken = null,
   claimWaitMs = CLAIM_WAIT_MS,
+  agentOnly = false,
 }) {
   // ── Sub 0: Upload OpenAPI specs ─────────────────────────────────
   // Stage everything the server needs BEFORE the user logs in, so the
@@ -184,7 +201,9 @@ export default async function setupAccount({
         : `  ${dim('To push a spec to the dashboard once you have one:')}`,
       `    ${cyan(`npx ${CLI_NAME} update`)}`,
       '',
-      `  ${dim('Everything else in this run (SDK, key, wiring) is applied and ready.')}`,
+      agentOnly
+        ? `  ${dim(`Connect an agent at ${SITE_URL}/api/<your project>/mcp to start logging its calls.`)}`
+        : `  ${dim('Everything else in this run (SDK, key, wiring) is applied and ready.')}`,
     ]});
     debug.log('setup-account.already-claimed', { projectId, hasLocalOas });
     return { apiKey };
@@ -206,7 +225,9 @@ export default async function setupAccount({
     `    ${green('✓')} ${endpointCount
       ? `Mapped ${bold(String(endpointCount))} endpoint${endpointCount === 1 ? '' : 's'}`
       : 'Mapped your API'}`,
-    `    ${green('✓')} Installed and wired the Restless SDK`,
+    agentOnly
+      ? `    ${green('✓')} Logging agent calls through your MCP server ${dim('(no code changes)')}`
+      : `    ${green('✓')} Installed and wired the Restless SDK`,
     hasLocalOas ? `    ${green('✓')} Uploaded ${bold(oasFile)}` : null,
   ].filter(Boolean);
 
@@ -225,7 +246,7 @@ export default async function setupAccount({
       '',
       ...recap,
       '',
-      ...claimedLines(direct),
+      ...claimedLines({ ...direct, agentOnly }),
     ] });
     return { apiKey, email: direct.email, slug: direct.slug };
   }
@@ -276,7 +297,9 @@ export default async function setupAccount({
     update({ status: 'done', sub: { 0: 'done', 1: 'done' }, message: [
       uploadDoneLine,
       uploadDoneLine ? '' : null,
-      `  ${green('✓')} SDK is installed and your spec is uploaded.`,
+      agentOnly
+        ? `  ${green('✓')} Your spec is uploaded. No code changes were made.`
+        : `  ${green('✓')} SDK is installed and your spec is uploaded.`,
       `  Claim your project on Restless when you're ready (opens a browser login):`,
       '',
       `    ${cyan(loginUrl)}`,
@@ -355,7 +378,7 @@ export default async function setupAccount({
 
   update({ sub: { 0: 'done', 1: 'done' }, status: 'done', message: [
     uploadDoneLine,
-    ...claimedLines({ email, slug }),
+    ...claimedLines({ email, slug, agentOnly }),
     // `uploadDoneLine` is conditionally null, but the blank separators are
     // real content - filtering on truthiness dropped them and jammed this
     // whole block against the checkmarks above it.
