@@ -32,7 +32,7 @@ import { getSdkWriter } from '../lib/sdk-writers/index.js';
 import { normalizeLanguage } from '../lib/sdk-writers/languages.js';
 import { detectStack, docsRepoMessage, noCodeMessage, stackCheckDisabled, unsupportedStackMessage } from '../lib/detect-stack.js';
 import { resolveOwningDir } from '../lib/install-target.js';
-import { apiDirKey, loadSettings, saveSettings, upsertApi, generatePrefix, formatRequestId, stripRequestIdPrefix } from '../lib/settings.js';
+import { apiDirKey, loadSettings, saveSettings, upsertApi, usablePrefix, formatRequestId, stripRequestIdPrefix } from '../lib/settings.js';
 import { findExistingEnvFile, existingRestlessKey, replaceRestlessKey } from '../steps/prepare-account.js';
 import { generateWriteKey, ensureProject, hashWriteKey, loadProjectCreds, pollForLandedLog, rememberSetupEmail, saveSetupEmail, stageForClaim } from '../lib/project-init.js';
 import { normalizeBaseUrl, parseStatus, describeDiagnosis, diagnoseFromHeaders, splitCurlIncludeOutput, fixContext } from '../lib/test-diagnosis.js';
@@ -1589,7 +1589,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
     oasFile: oasRel,
     oasSource: existing?.oasSource || { kind: 'agent' },
     baseUrl: publicBaseUrl || keptBaseUrl,
-    requestIdPrefix: existing?.requestIdPrefix || generatePrefix(name),
+    requestIdPrefix: usablePrefix(existing?.requestIdPrefix, name),
     lastSyncedAt: new Date().toISOString(),
   });
   saveSettings(regRoot, settings);

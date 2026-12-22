@@ -9,7 +9,7 @@ Framework: {{framework}}
 
 Answer each check:
 
-1. **order** - Is `sdk.setup(...)` registered BEFORE every middleware that can reject or short-circuit a request? Auth guards, API-key checks, rate limiters, and CORS blockers respond and return without calling `next()`, so anything registered after them never runs for a rejected request - and a rejected request (a 401/403/429) is exactly what Restless needs to see. "Before the routes" is NOT sufficient on its own. Fail this if any such middleware is registered above the SDK.
+1. **order** - Is `sdk.setup(...)` registered BEFORE every middleware that can reject or short-circuit a request? Auth guards, API-key checks, rate limiters, and CORS blockers respond and return without calling `next()`, so anything registered after them never runs for a rejected request - and a rejected request (a 401/403/429) is exactly what Restless needs to see. "Before the routes" is NOT sufficient on its own. Fail this if any such middleware is registered above the SDK. On Express, also fail it if a body parser (`express.json()` or equivalent) is above the SDK: the parser has already read the stream, so logs are missing their request bodies.
 
 2. **mounted** - Is it registered on the app/router that actually serves the API's routes? Fail if it's attached to a router that is never mounted, or to a different app than the one the routes hang off.
 

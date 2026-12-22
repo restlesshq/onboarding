@@ -147,14 +147,13 @@ If the credential is missing, return `undefined`. Do NOT substitute a placeholde
 
 ## Setup - Express
 
-Register the SDK **FIRST** - before any auth guard, rate limiter, API-key check, or other middleware that can reject a request, and before the routes. The SDK must see *every* request, including ones a guard rejects with a `401`/`403`/`429`; a middleware that responds and `return`s without calling `next()` prevents anything registered after it from running.
+Register the SDK **FIRST** - before body parsers (`express.json()`, `express.urlencoded()`), before any auth guard, rate limiter, API-key check, or other middleware that can reject a request, and before the routes. The SDK must see *every* request, including ones a guard rejects with a `401`/`403`/`429`; a middleware that responds and `return`s without calling `next()` prevents anything registered after it from running.
 
 The setup callback fires at middleware-entry (before `next()`), so it runs BEFORE your auth middleware has attached `req.user` / `req.session`. **Do not read the owner off `req.user` here - it isn't populated yet.** Resolve the owner from the **credential itself** inside the callback (the callback is async, so a lookup is fine):
 
 ```js
 const sdk = require('@restlessai/sdk')(process.env.RESTLESS_KEY);
 
-app.use(express.json());
 // SDK first, so it captures every request - even the ones auth rejects below.
 app.use(sdk.setup(async (req) => {
   const token = extractApiKey(req);                       // the same credential your auth reads
@@ -170,9 +169,12 @@ app.use(sdk.setup(async (req) => {
     } : undefined,   // no valid credential → anonymous, which is correct for a rejected request
   };
 }));
+app.use(express.json());   // AFTER the SDK, or request bodies are missing from every log
 app.use(authMiddleware);   // may reject with 401 - the SDK above already logged the request
 app.use('/api', routes);
 ```
+
+**Body parsers go below the SDK.** The SDK copies the request body as it is read off the stream. A parser registered above it has already read the whole body, so every log shows no request body, and a request the parser rejects (malformed JSON, body too large) is never logged at all. If the file already calls `app.use(express.json())`, register the SDK above that line. The parser still works as before, and routes still get `req.body`. The setup callback runs before parsing, so read the credential from the headers, cookies or URL there, not from `req.body`.
 
 Why not put the SDK after the auth guard so you can read `req.user`? Because then every request the guard rejects (every `401`) is dropped before the SDK ever runs - and those failures are exactly what Restless exists to surface. Resolving the owner from the credential yourself captures both: authenticated requests get their owner, rejected ones log as anonymous (which is correct). `owner.id` resolution and `enrich` are cached per id, so the extra lookup is amortized, not per-request.
 
