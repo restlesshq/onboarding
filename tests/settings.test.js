@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { apiDirKey, loadSettings, saveSettings, upsertApi, findApiEntry } from '../lib/settings.js';
+import { apiDirKey, loadSettings, saveSettings, upsertApi, findApiEntry, generatePrefix, usablePrefix, formatRequestId, stripRequestIdPrefix, REQUEST_PREFIX_RE } from '../lib/settings.js';
 
 describe('upsertApi', () => {
   it('generates a UUID when id is not provided', () => {
@@ -34,6 +34,44 @@ describe('upsertApi', () => {
     const settings = { version: 1, apis: [{ id: 'aaa', name: 'First', rootDir: './a', oasFile: '.restless/a.yaml', language: 'go', lastSyncedAt: '2026-01-01T00:00:00Z' }] };
     upsertApi(settings, { name: 'Second', rootDir: './b', oasFile: '.restless/b.yaml', language: 'go', lastSyncedAt: '2026-01-02T00:00:00Z' });
     expect(settings.apis.length).toBe(2);
+  });
+});
+
+describe('generatePrefix', () => {
+  it.each([
+    ['Test Project', 'TST'],
+    ['Acme', 'ACM'],
+    ['Big Commerce Platform', 'BCP'],
+    ['benefits-api', 'BNF'],
+    ['Benefits Demo (local)', 'BDL'],
+    ['pay-api', 'PAY'],
+    ['my-app', 'MAP'],
+    ['@acme/api', 'ACM'],
+    ['Pets & Co', 'PCO'],
+    ["Marc's Pets", 'MPE'],
+    ['Élan Été', 'EET'],
+    ['a-b', 'AB'],
+    ['日本語', 'API'],
+    ['()', 'API'],
+    ['', 'API'],
+    [undefined, 'API'],
+  ])('%s becomes %s, and strips back off an id', (name, expected) => {
+    const uuid = '9f18a0e2-1111-4222-8333-444455556666';
+    const prefix = generatePrefix(name);
+    expect(prefix).toBe(expected);
+    expect(prefix).toMatch(REQUEST_PREFIX_RE);
+    expect(stripRequestIdPrefix(formatRequestId(uuid, prefix))).toBe(uuid);
+  });
+});
+
+describe('usablePrefix', () => {
+  it('keeps a valid saved prefix', () => {
+    expect(usablePrefix('PROD2', 'Pets')).toBe('PROD2');
+    expect(usablePrefix('tst', 'Pets')).toBe('TST');
+  });
+
+  it.each(['BD(', 'PY-', '@CM', '', undefined, null])('replaces %s', (saved) => {
+    expect(usablePrefix(saved, 'Benefits Demo (local)')).toBe('BDL');
   });
 });
 

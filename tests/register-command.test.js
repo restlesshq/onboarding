@@ -65,6 +65,16 @@ describe('npx restless register', () => {
     });
   });
 
+  it('replaces an unusable saved request ID prefix and keeps a valid one', () => {
+    seedApis([{ id: 'a', name: 'Markov API', rootDir: '.', requestIdPrefix: 'BD(' }]);
+    run(['register', '--oas', '.restless/openapi.json']);
+    expect(settings().apis[0].requestIdPrefix).toBe('MRK');
+
+    seedApis([{ id: 'a', name: 'Markov API', rootDir: '.', requestIdPrefix: 'PROD2' }]);
+    run(['register', '--oas', '.restless/openapi.json']);
+    expect(settings().apis[0].requestIdPrefix).toBe('PROD2');
+  });
+
   it('keeps the projectId a prior `key` run recorded', () => {
     seedApis([{ id: 'stub-id', name: 'tmp', rootDir: '.', projectId: 'proj-1' }]);
     run(['register', '--oas', '.restless/openapi.json']);

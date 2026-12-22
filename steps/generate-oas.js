@@ -7,7 +7,7 @@ import { mergeSpecs, planSpecGroups, countOperations as countMergedOperations } 
 import { bold, dim, green, red, yellow, cyan, ask, askWithPreview, askYesNo, singleSelect, multiSelect } from '../lib/ui.js';
 import { guessBaseUrl } from '../lib/base-url.js';
 import { PLACEHOLDER_DOMAIN, settleGeneratedServers } from '../lib/spec-base-url.js';
-import { loadSettings, saveSettings, upsertApi, generatePrefix } from '../lib/settings.js';
+import { loadSettings, saveSettings, upsertApi, usablePrefix } from '../lib/settings.js';
 import * as telemetry from '../lib/telemetry.js';
 import { startStep } from '../lib/step-template.js';
 import { fatalError } from '../lib/errors.js';
@@ -830,19 +830,18 @@ async function finalizeApi({
 
   // Generate a request ID prefix on the API entry (not top-level).
   const apiEntry = settings.apis.find((a) => a.rootDir === apiRootDir);
-  if (apiEntry && !apiEntry.requestIdPrefix) {
-    if (settings.requestIdPrefix) {
-      apiEntry.requestIdPrefix = settings.requestIdPrefix;
+  if (apiEntry) {
+    let saved = apiEntry.requestIdPrefix;
+    if (!saved && settings.requestIdPrefix) {
+      saved = settings.requestIdPrefix;
       delete settings.requestIdPrefix;
-    } else {
-      let projectName;
-      try {
-        const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-        projectName = pkg.name;
-      } catch {}
-      if (!projectName) projectName = path.basename(rootDir);
-      apiEntry.requestIdPrefix = generatePrefix(projectName);
     }
+    let projectName;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+      projectName = pkg.name;
+    } catch {}
+    apiEntry.requestIdPrefix = usablePrefix(saved, projectName || path.basename(rootDir));
   }
 
   saveSettings(rootDir, settings);
