@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
+import { fixContext } from '../lib/test-diagnosis.js';
 
 const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 
@@ -12,7 +13,12 @@ describe('Express middleware order in what the installer is told', () => {
     expect(code.indexOf('app.use(sdk.setup(')).toBeLessThan(code.indexOf('app.use(express.json())'));
   });
 
-  it.each(['prompts/setup-sdk.md', 'lib/test-diagnosis.js'])('never says to go after body parsing in %s', (file) => {
-    expect(read(file)).not.toMatch(/after body[ -]pars/i);
+  it('says so in the setup prompt', () => {
+    expect(read('prompts/setup-sdk.md')).toContain('**above** everything else, including body parsing');
+  });
+
+  it('says so in the no-sdk fix guidance', () => {
+    const { guidance } = fixContext('no-sdk', { localBase: 'http://localhost:3000' });
+    expect(guidance).toContain('before body parsing');
   });
 });

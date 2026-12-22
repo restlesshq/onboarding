@@ -37,12 +37,6 @@ describe('upsertApi', () => {
   });
 });
 
-/**
- * Every writer does load-find-mutate-save, and they were doing the "find" three
- * times with two different rules - `id` then `projectId` in one place,
- * `projectId` only in another. In a workspace where the two disagree that means
- * one writer updates an entry and another silently updates nothing.
- */
 describe('generatePrefix', () => {
   it.each([
     ['Test Project', 'TST'],
@@ -81,6 +75,12 @@ describe('usablePrefix', () => {
   });
 });
 
+/**
+ * Every writer does load-find-mutate-save, and they were doing the "find" three
+ * times with two different rules - `id` then `projectId` in one place,
+ * `projectId` only in another. In a workspace where the two disagree that means
+ * one writer updates an entry and another silently updates nothing.
+ */
 describe('findApiEntry', () => {
   const settings = {
     apis: [
