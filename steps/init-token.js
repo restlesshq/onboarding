@@ -2,7 +2,7 @@ import { dim, green, red } from '../lib/ui.js';
 import { CLI_NAME, SITE_URL } from '../lib/config.js';
 import {
   DONE_LINE, ONBOARDING_URL, openSession, resumeSession, saveSessionToken, clearSessionToken,
-  endpointFraction, claimThroughSession,
+  endpointFraction, claimThroughSession, OWNED_LINE,
 } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
 
@@ -92,10 +92,21 @@ export function postProgress(rootDir, message, progress) {
  * Resolves to `{ exitCode }` when that settled the command, or to
  * `{ setupKey }` (the live one, which a renewal may have replaced) when the
  * caller should carry on to today's claim link: there is no session, the
- * project already has an owner, or the session wouldn't take it.
+ * project already has an owner, or the session wouldn't take it. With an
+ * owner, the page has been told so by then, and the caller's own hand-off
+ * line is not sent on top of it.
  */
 export async function claimAtLogin({ session, artifacts, rootDir, projectId, setupKey, writeKeyHash, asJson }) {
-  if (!session || artifacts.oas === 'claimed') return { setupKey };
+  if (!session) return { setupKey };
+  // The project has an owner, so this token claims nothing and never will.
+  // Say so on its page now: the link `login` goes on to print only opens a
+  // project that is already someone's, and the page shouldn't send them to it.
+  const owned = (key) => {
+    session.handOff(OWNED_LINE);
+    clearSessionToken(rootDir);
+    return { setupKey: key };
+  };
+  if (artifacts.oas === 'claimed') return owned(setupKey);
 
   if (artifacts.oas !== 'uploaded') {
     // The spec is the point of the project, and the token claims exactly
@@ -123,6 +134,10 @@ export async function claimAtLogin({ session, artifacts, rootDir, projectId, set
     else console.log(red(`\n  ✗ ${claim.error}\n`) + dim(`  Run npx ${CLI_NAME} login again.\n`));
     debug.reportAfterRetry();
     return { exitCode: 1 };
+  }
+  if (claim.outcome === 'already-claimed') {
+    debug.log('login.session-fallback', { outcome: claim.outcome });
+    return owned(setupKey);
   }
   if (claim.outcome !== 'claimed') {
     debug.log('login.session-fallback', { outcome: claim.outcome, reason: claim.reason });

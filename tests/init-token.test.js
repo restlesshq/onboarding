@@ -187,6 +187,37 @@ describe('init <token> inside a coding agent', () => {
       expect(world.calls.slice(before).map((c) => c.route)).not.toContain('claim');
     });
 
+    it('tells the page the project has an owner, not to open the link, when the claim finds one', async () => {
+      world.routes.claim = () => ({ status: 409, body: { error: 'already_claimed' } });
+      await register();
+      await agent(['key', '--json']);
+      const res = await agent(['login']);
+
+      // `login` still ends on its link, as it does today for a claimed project.
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain(`${world.siteUrl}/init/`);
+      expect(res.stdout).not.toContain('Your API is in Restless');
+      // The page is not sent to that link: it opens a project that is already someone's.
+      expect(statuses().at(-1)).toBe('This project is already in a Restless account');
+      expect(statuses()).not.toContain('Open the link in your terminal to finish');
+      expect(world.posts('error')).toEqual([]);
+      expect(stored()).toEqual([]);
+    });
+
+    it('tells the page the same when the upload already finds an owner, without trying the claim', async () => {
+      await register();
+      await agent(['key', '--json']);
+      world.routes.oas = () => ({ status: 409, body: {} });
+      const res = await agent(['login']);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('This project is already claimed.');
+      expect(world.calls.map((c) => c.route)).not.toContain('claim');
+      expect(statuses().at(-1)).toBe('This project is already in a Restless account');
+      expect(statuses()).not.toContain('Open the link in your terminal to finish');
+      expect(stored()).toEqual([]);
+    });
+
     it('does not spend the token when the spec cannot be staged again under a renewed key', async () => {
       let inits = 0;
       let uploads = 0;

@@ -8,7 +8,7 @@ import { SITE_URL, CLI_NAME } from '../lib/config.js';
 import { isInteractive } from '../lib/env.js';
 import { hashWriteKey, stageForClaim } from '../lib/project-init.js';
 import { claimWithSession } from '../lib/context-auth.js';
-import { claimThroughSession } from '../lib/onboarding-session.js';
+import { claimThroughSession, OWNED_LINE } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
 
 function openBrowser(url) {
@@ -196,7 +196,7 @@ export default async function setupAccount({
     debug.log('setup-account.already-claimed', { projectId, hasLocalOas });
     // This token claimed nothing, and its page is waiting one step short of
     // done. Tell it why nothing more is coming.
-    onboarding?.handOff('This project is already in a Restless account');
+    onboarding?.handOff(OWNED_LINE);
     return { apiKey };
   };
   if (artifacts.oas === 'claimed') return alreadyClaimed();
