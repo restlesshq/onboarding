@@ -6,7 +6,8 @@ import { readFlag, initSubcommand } from '../lib/args.js';
 import { detectAgent, runUnattended } from '../lib/env.js';
 import { setProvider } from '../lib/ai.js';
 import { claudeSignedOut } from '../lib/claude-auth.js';
-import { resolveProjectDirs, findGitRoot, isGitIgnored } from '../lib/project.js';
+import { resolveProjectDirs, findGitRoot } from '../lib/project.js';
+import { keepEnvOutOfGit } from '../lib/env-gitignore.js';
 import { setGitRoot } from '../lib/pathGuard.js';
 import { resolveOwningDir } from '../lib/install-target.js';
 import { apiDirKey } from '../lib/settings.js';
@@ -78,6 +79,10 @@ export function oasUsage(cli = CLI_NAME) {
 // Fixed progress for each phase, so a late or repeated post can only ever
 // match what the page already shows. The server sets 100 itself when the
 // claim succeeds; nothing here sends it.
+//
+// The three phases a model runs in (looking, writing, checking) can each
+// take a minute or more, so progress also creeps toward the next phase's
+// value while one runs. See `status` in `lib/onboarding-session.js`.
 const PROGRESS = {
   agent: 5,
   looking: 10,
@@ -87,6 +92,9 @@ const PROGRESS = {
   uploading: 92,
   connecting: 97,
 };
+
+/** The scan is the short model run: its small share of the bar moves at its pace. */
+const SCAN_CREEP_MS = 20_000;
 
 /** How long the terminal may stay silent before a "still working" line. */
 const KEEPALIVE_MS = 20_000;
@@ -270,11 +278,15 @@ export async function runInitOas({
   });
 
   let lastStatus = '';
-  const status = (message, progress) => {
+  /**
+   * `until` is the next phase's value: progress creeps up to just short of
+   * it, at a pace set by `creepMs` (how long the phase usually runs).
+   */
+  const status = (message, progress, until = null, creepMs = undefined) => {
     // Phases repeat (the file is checked after each fix), the page's list shouldn't.
     if (message === lastStatus) return session.raise(progress);
     lastStatus = message;
-    session.status(message, progress);
+    session.status(message, progress, until ? { creepTo: until - 1, creepMs } : {});
   };
 
   try {
@@ -296,7 +308,7 @@ export async function runInitOas({
     debug.log('init-oas.start', { provider: provider.id, api: apiFlag.value ? 'named' : 'default' });
 
     // ── 4. The spec: the one in the repo, or one written from the code ──
-    status('Looking for an OpenAPI file', PROGRESS.looking);
+    status('Looking for an OpenAPI file', PROGRESS.looking, PROGRESS.writing, SCAN_CREEP_MS);
     let generated = false;
     let foundOne = false;
     const oasResult = await generateOas({
@@ -309,15 +321,20 @@ export async function runInitOas({
       apiDir: apiFlag.value,
       skipTestCurl: true,
       onPhase: (name, info = {}) => {
-        if (name === 'looking') status('Looking for an OpenAPI file', PROGRESS.looking);
+        if (name === 'looking') status('Looking for an OpenAPI file', PROGRESS.looking, PROGRESS.writing, SCAN_CREEP_MS);
         // The spec's repo-relative path is the one thing about the repo a post names.
         else if (name === 'found') { foundOne = true; status(`Found ${info.oasFile}`, PROGRESS.looking); }
         else if (name === 'writing') {
           generated = true;
           // Reached after a found spec only when that spec couldn't be used.
-          status(foundOne ? "That file can't be used, writing one from the code" : 'None found, writing one from the code', PROGRESS.writing);
+          // The endpoint count moves the bar when the generator reports one;
+          // on a small API it never does, and time moves it instead.
+          status(
+            foundOne ? "That file can't be used, writing one from the code" : 'None found, writing one from the code',
+            PROGRESS.writing, PROGRESS.written,
+          );
         }
-        else if (name === 'checking') status('Checking the file', PROGRESS.checking);
+        else if (name === 'checking') status('Checking the file', PROGRESS.checking, PROGRESS.uploading);
       },
     });
     setSpinner('');
@@ -342,6 +359,11 @@ export async function runInitOas({
     }
     const { apiKey, projectId } = project;
     const writeKeyHash = hashWriteKey(apiKey);
+    // The key is on disk now. Nobody is watching this run, and the agent
+    // driving it may commit whatever git doesn't ignore, so don't leave that
+    // to a warning: ignore the file. Done here, not at the end, so it holds
+    // however the rest of the run goes.
+    const envGit = project.envFile ? keepEnvOutOfGit(project.envFile) : { state: 'no-git' };
     debug.log('init-oas.project', { projectId, reusedKey: project.reusedKey, replacedStaleKey: project.replacedStaleKey });
 
     const alreadyConnected = () => fail('This repo is already connected to a Restless project.', {
@@ -371,7 +393,7 @@ export async function runInitOas({
     if (claim.outcome === 'already-claimed') return alreadyConnected();
 
     const envRel = project.envFile ? path.relative(packageDir, project.envFile) : null;
-    const envIgnoredByGit = project.envFile ? isGitIgnored(project.envFile, rootDir) : null;
+    const envIgnoredByGit = envGit.state === 'no-git' ? null : envGit.state === 'ignored' || envGit.state === 'added';
     const summary = {
       projectId,
       oasFile: api.oasFile,
@@ -379,6 +401,8 @@ export async function runInitOas({
       generated,
       envFile: envRel,
       envIgnoredByGit,
+      ...(envGit.state === 'added' && { gitignoreUpdated: envGit.gitignore }),
+      ...(envGit.state === 'tracked' && { envTrackedByGit: true }),
     };
     debug.log('init-oas.done', { outcome: claim.outcome, endpoints: artifacts.endpoints, generated });
 
@@ -387,8 +411,13 @@ export async function runInitOas({
     if (envRel) {
       console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
     }
-    if (envIgnoredByGit === false) {
-      console.log(`  ${yellow('!')} ${bold(envRel)} is ${bold('not')} ignored by git. Add it to ${bold('.gitignore')} before you commit.`);
+    if (envGit.state === 'added') {
+      console.log(`  ${green('✓')} Added ${bold(envRel)} to ${bold(envGit.gitignore)}, so the key can't be committed.`);
+    } else if (envGit.state === 'tracked') {
+      console.log(`  ${yellow('!')} ${bold(envRel)} is ${bold('already committed to git')}, so your next commit of it would include the key.`);
+      console.log(`    Leave ${bold(envRel)} out of your commits, or stop tracking it: git rm --cached ${envRel}`);
+    } else if (envGit.state === 'unprotected') {
+      console.log(`  ${yellow('!')} ${bold(envRel)} is ${bold('not')} ignored by git. Leave it out of your commits.`);
     }
     console.log(`  ${dim('Commit the .restless/ folder with your code. Keep the key out of git.')}`);
     console.log('');
@@ -405,6 +434,9 @@ export async function runInitOas({
         });
       }
       const why = fallbackReason(claim);
+      // The link exists, so the page can be told where to look. Until now a
+      // failure was still an error, and the page would have shown that.
+      session.handOff();
       debug.log('init-oas.claim-link', { status: claim.status, reason: claim.reason });
       if (asJson) {
         out.result({ ok: true, claimed: false, claimUrl: link.loginUrl, reason: why, ...summary });

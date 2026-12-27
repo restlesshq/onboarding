@@ -370,16 +370,22 @@ questions:
 | option | what it does |
 | ------ | ------------ |
 | `--api <dir>` | Which API to set up, in a repo that has several. The directory that holds its server code. |
-| `--json` | Print one JSON object on stdout when it finishes (`ok`, `claimed`, `url`, `oasFile`, `endpoints`, ...). Progress goes to stderr. |
+| `--json` | Print one JSON object on stdout when it finishes (`ok`, `claimed`, `url`, `oasFile`, `endpoints`, `envIgnoredByGit`, ...). Progress goes to stderr. |
 
 It registers the project the way `init` does: `RESTLESS_KEY` goes in your
 `.env`, and `.restless/settings.json` records the API. Commit `.restless/`; keep
 the key out of git.
 
+Because nobody is watching this run, it doesn't leave that last part to a
+warning. If git isn't ignoring the `.env` it wrote the key to, it adds the file
+to your `.gitignore` (creating one if there is none) and says so. The one case it
+can't fix is a `.env` that is already committed: ignoring a tracked file does
+nothing, so it tells you, and leaves the file and your `.gitignore` alone.
+
 If the dashboard's session can't take the project (the token expired mid-run,
 or was already used), your work is not thrown away: the spec is uploaded, and
 the command prints the claim link `npx restless login` would have, for you to
-open instead.
+open instead. The onboarding page says to look in your terminal for it.
 
 ## `init <token>` inside a coding agent
 

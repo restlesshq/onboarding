@@ -178,7 +178,26 @@ describe('init <token> inside a coding agent', () => {
       expect(start.body).toMatchObject({ projectId: 'p1', setupKey: 'sk1' });
       expect(res.stdout).toContain(`${world.siteUrl}/init/${start.body.token}`);
       expect(start.body.token).not.toBe(TOKEN);
+      // The token still takes posts, so its page is told the link took over.
+      expect(statuses().at(-1)).toBe('Open the link in your terminal to finish');
       // That token is done with: the next login goes straight to the link.
+      expect(stored()).toEqual([]);
+      const before = world.calls.length;
+      await agent(['login']);
+      expect(world.calls.slice(before).map((c) => c.route)).not.toContain('claim');
+    });
+
+    it('keeps the token after a claim the server failed, so a later login can still claim', async () => {
+      world.routes.claim = () => ({ status: 502, body: { error: 'failed' } });
+      await register();
+      await agent(['key', '--json']);
+      const first = await agent(['login']);
+      expect(first.stdout).toContain(`${world.siteUrl}/init/`);
+      expect(stored()).toHaveLength(1);
+
+      world.routes.claim = () => ({ status: 200, body: { claimed: true, project_slug: 'pets' } });
+      const second = await agent(['login']);
+      expect(second.lines.at(-2)).toBe('Your API is in Restless');
       expect(stored()).toEqual([]);
     });
 

@@ -76,6 +76,8 @@ export async function createWorld() {
   execFileSync('git', ['init', '-q'], { cwd: repo });
 
   const calls = [];
+  // Every CLI this world started, so `close` can end one a timed-out test left running.
+  const children = new Set();
   const routes = {
     // 204: the token is live and the post was taken.
     events: () => ({ status: 204 }),
@@ -226,10 +228,15 @@ export async function createWorld() {
             ...env,
           },
         });
+        children.add(child);
+        // Nothing is ever typed at it. Left open, a program the CLI starts
+        // that reads stdin would wait on this pipe for good.
+        child.stdin.end();
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (d) => { stdout += d; });
         child.stderr.on('data', (d) => { stderr += d; });
+        child.on('close', () => children.delete(child));
         child.on('close', (status) => resolve({
           status,
           stdout: plain(stdout),
@@ -240,6 +247,10 @@ export async function createWorld() {
     },
 
     async close() {
+      // A test that timed out leaves its CLI running, holding a connection
+      // open and still writing into the temp dir about to be removed.
+      for (const child of children) child.kill('SIGKILL');
+      server.closeAllConnections();
       await new Promise((r) => server.close(r));
       fs.rmSync(tmp, { recursive: true, force: true });
     },

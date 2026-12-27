@@ -194,8 +194,9 @@ export default async function setupAccount({
       `  ${dim('Everything else in this run (SDK, key, wiring) is applied and ready.')}`,
     ]});
     debug.log('setup-account.already-claimed', { projectId, hasLocalOas });
-    // Nothing for the onboarding page to wait on: this token claimed nothing.
-    onboarding?.markHandedOff({ silent: true });
+    // This token claimed nothing, and its page is waiting one step short of
+    // done. Tell it why nothing more is coming.
+    onboarding?.handOff('This project is already in a Restless account');
     return { apiKey };
   };
   if (artifacts.oas === 'claimed') return alreadyClaimed();
@@ -300,6 +301,9 @@ export default async function setupAccount({
   // Short form of `/login?token=<token>`; the site redirects it there.
   // People retype this out of a terminal, so keep it as short as possible.
   const loginUrl = `${SITE_URL}/init/${token}`;
+  // With an onboarding session, getting here means it wouldn't take the
+  // claim. The link takes over, so tell the page where to look.
+  onboarding?.handOff();
 
   // Non-interactive (agent / CI): claiming the project is a human action -
   // it needs a browser login that no one is here to complete, and the auth

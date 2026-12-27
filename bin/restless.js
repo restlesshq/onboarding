@@ -1173,7 +1173,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   // With an onboarding session, the spinner also feeds the dashboard's page.
   const setSpinner = guidedSpinner(onboarding, plan.setSpinner);
-  onboarding?.status('Mapping your API', 10);
+  onboarding?.status('Mapping your API', 10, { creepTo: 39 });
 
   // Step 1: Generate OAS file - always run so the user sees the intro screen,
   // even on re-runs where an OAS already exists. generateOas decides internally
@@ -1224,7 +1224,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   //   2. Configure SDK
   // The source-file edit in Configure SDK still triggers a watcher restart
   // that picks up the just-written .env from step 1.
-  onboarding?.status('Installing the SDK', 40);
+  onboarding?.status('Installing the SDK', 40, { creepTo: 69 });
   await installSdk({
     ctx,
     update: plan.makeUpdater(1),
@@ -1286,7 +1286,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   // Step 3: Test your setup (auto-detect the server, confirm the SDK sees
   // requests, and offer an AI fix loop when it doesn't).
-  onboarding?.status('Testing your setup', 70);
+  onboarding?.status('Testing your setup', 70, { creepTo: 89 });
   const tested = await testSetup({
     packageDir,
     rootDir,
@@ -1853,6 +1853,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // Short form of `/login?token=<token>`; the site redirects it there.
   // People retype this out of a terminal, so keep it as short as possible.
   const loginUrl = `${SITE_URL}/init/${token}`;
+  loginSession?.handOff();
   if (asJson) {
     console.log(JSON.stringify({
       ok: true, loginUrl, projectId: entry.projectId, uploads: artifacts,

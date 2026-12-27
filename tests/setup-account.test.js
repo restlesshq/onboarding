@@ -132,11 +132,16 @@ describe('setupAccount with an onboarding session', () => {
   });
 
   it('falls back to the claim link when the session will not take the project', async () => {
-    const { session } = await onboardingWith({ status: 409, json: { error: 'session_used' } });
+    const { session, posts } = await onboardingWith({ status: 409, json: { error: 'session_used' } });
     const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchSpy);
 
     const { result, text } = await run({ onboarding: session });
+
+    // The page is told the link took over, instead of sitting at 97%.
+    await session.flush();
+    expect(posts.at(-1).message).toBe('Open the link in your terminal to finish');
+    expect(session.settled).toBe('handed-off');
 
     expect(fetchSpy.mock.calls[0][0]).toMatch(/\/api\/auth\/start$/);
     expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({ projectId: 'p1', setupKey: 'sk' });
@@ -162,12 +167,28 @@ describe('setupAccount with an onboarding session', () => {
     expect(JSON.parse(fetchSpy.mock.calls[0][1].body).setupKey).toBe('sk-renewed');
   });
 
+  it('leaves the page unsettled when the claim link cannot be made, so the failure reaches it', async () => {
+    const { session, posts } = await onboardingWith({ status: 409, json: { error: 'session_used' } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 500 })));
+
+    const { last } = await run({ onboarding: session });
+
+    expect(last.status).toBe('failed');
+    await session.flush();
+    expect(posts.map((p) => p.message)).not.toContain('Open the link in your terminal to finish');
+    // The run's exit hook posts the error for an unsettled session.
+    expect(session.settled).toBeNull();
+  });
+
   it('says the project is already claimed rather than handing out a link to it', async () => {
-    const { session } = await onboardingWith({ status: 409, json: { error: 'already_claimed' } });
+    const { session, posts } = await onboardingWith({ status: 409, json: { error: 'already_claimed' } });
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
 
     const { result, text } = await run({ onboarding: session });
+
+    await session.flush();
+    expect(posts.at(-1).message).toBe('This project is already in a Restless account');
 
     expect(text).toContain('This project is already claimed');
     expect(fetchSpy).not.toHaveBeenCalled();

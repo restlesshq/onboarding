@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { createWorld, PETS_API, SPEC, TOKEN } from './helpers/onboarding-stub.js';
@@ -125,6 +126,71 @@ describe('init:oas <token>', () => {
       expect(init.body).toMatchObject({ setup_source: 'agent', setup_agent: 'codex' });
       expect(init.body.write_key_hash).toMatch(/^[a-f0-9]{64}$/);
       expect(JSON.stringify(world.calls)).not.toContain(env.match(/rstlss_[a-f0-9]+/)[0]);
+    });
+
+    describe('the key it writes to .env', () => {
+      const git = (...args) => execFileSync('git', args, { cwd: world.repo, encoding: 'utf8' });
+      const wouldCommit = () => { git('add', '-A'); return git('diff', '--cached', '--name-only').split('\n').filter(Boolean); };
+
+      it('is kept out of git when .env is not ignored: the entry is added and reported', async () => {
+        fs.writeFileSync(path.join(world.repo, '.gitignore'), 'node_modules/\n');
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain("Added .env to .gitignore, so the key can't be committed.");
+        expect(fs.readFileSync(path.join(world.repo, '.gitignore'), 'utf8'))
+          .toBe('node_modules/\n\n# Holds RESTLESS_KEY. Added by npx restless.\n.env\n');
+        // What an agent's `git add -A` would now stage: the spec and settings, never the key.
+        expect(wouldCommit()).not.toContain('.env');
+        expect(wouldCommit()).toContain('.restless/settings.json');
+        expect(res.lines.at(-2)).toBe('Your API is in Restless');
+      });
+
+      it('creates the .gitignore when the repo has none', async () => {
+        fs.rmSync(path.join(world.repo, '.gitignore'));
+        const res = await world.run(['init:oas', TOKEN, '--json']);
+
+        expect(JSON.parse(res.stdout)).toMatchObject({ envFile: '.env', envIgnoredByGit: true, gitignoreUpdated: '.gitignore' });
+        expect(wouldCommit()).not.toContain('.env');
+      });
+
+      it('leaves .gitignore alone when .env is already ignored', async () => {
+        const before = fs.readFileSync(path.join(world.repo, '.gitignore'), 'utf8');
+        const res = await world.run(['init:oas', TOKEN, '--json']);
+
+        const json = JSON.parse(res.stdout);
+        expect(json).toMatchObject({ envIgnoredByGit: true });
+        expect(json.gitignoreUpdated).toBeUndefined();
+        expect(fs.readFileSync(path.join(world.repo, '.gitignore'), 'utf8')).toBe(before);
+      });
+
+      it('is protected even when the run fails after the key was written', async () => {
+        fs.rmSync(path.join(world.repo, '.gitignore'));
+        world.routes.oas = () => ({ status: 413, body: { error: 'too_large' } });
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(1);
+        expect(fs.existsSync(path.join(world.repo, '.env'))).toBe(true);
+        expect(wouldCommit()).not.toContain('.env');
+      });
+
+      it('says loudly when .env is already committed, where ignoring it would do nothing', async () => {
+        fs.rmSync(path.join(world.repo, '.gitignore'));
+        fs.writeFileSync(path.join(world.repo, '.env'), 'PORT=3000\n');
+        git('add', '.env');
+        git('-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'init');
+
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain('.env is already committed to git');
+        expect(res.stdout).toContain('git rm --cached .env');
+        expect(fs.existsSync(path.join(world.repo, '.gitignore'))).toBe(false);
+        // Still the last two lines, after the warning.
+        expect(res.lines.at(-2)).toBe('Your API is in Restless');
+
+        const again = await world.run(['init:oas', TOKEN, '--json']);
+        expect(JSON.parse(again.stdout)).toMatchObject({ ok: true, envIgnoredByGit: false, envTrackedByGit: true });
+      });
     });
 
     it('never puts the token in a URL, the repo, the debug log or telemetry', async () => {
@@ -268,6 +334,25 @@ describe('init:oas <token>', () => {
         expect(post.progress).toBeGreaterThanOrEqual(10);
         expect(post.progress).toBeLessThan(100);
       }
+      // The fake model reports no endpoint counts, as a small API's run doesn't.
+      // Time moves the bar instead: up within each phase, and never to the next one's value.
+      const during = (phase, next) => {
+        const all = world.posts();
+        const from = all.findIndex((p) => p.message === phase);
+        const to = all.findIndex((p) => p.message === next);
+        return all.slice(from + 1, to).filter((p) => p.kind === 'activity').map((p) => p.progress);
+      };
+      const looking = during('Looking for an OpenAPI file', 'None found, writing one from the code');
+      const writing = during('None found, writing one from the code', 'Checking the file');
+      expect(looking.length).toBeGreaterThanOrEqual(1);
+      expect(Math.min(...looking)).toBeGreaterThan(10);
+      expect(Math.max(...looking)).toBeLessThan(25);
+      expect(writing.length).toBeGreaterThanOrEqual(1);
+      expect(Math.min(...writing)).toBeGreaterThan(25);
+      expect(Math.max(...writing)).toBeLessThan(80);
+      const progress = world.posts().map((p) => p.progress);
+      expect(progress).toEqual([...progress].sort((a, b) => a - b));
+
       const sent = JSON.stringify(world.posts());
       expect(sent).not.toContain(world.tmp);
       expect(sent).not.toContain('server.js');
@@ -362,10 +447,29 @@ describe('init:oas <token>', () => {
       expect(start.body.token).not.toBe(TOKEN);
       expect(res.lines.at(-1)).toBe(`${world.siteUrl}/init/${start.body.token}`);
 
-      // The page this token belonged to hears nothing more, and no error.
       expect(world.posts('error')).toEqual([]);
-      const afterClaim = world.calls.slice(world.calls.findIndex((c) => c.route === 'claim'));
-      expect(afterClaim.filter((c) => c.route === 'events' && c.body.kind !== 'activity')).toEqual([]);
+      const afterClaim = world.calls.slice(world.calls.findIndex((c) => c.route === 'claim'))
+        .filter((c) => c.route === 'events' && c.body.kind !== 'activity').map((c) => c.body.message);
+      // A token the server no longer knows can't be posted to. One that was
+      // spent elsewhere still can, and its page would sit at 97% forever
+      // unless it is told the link took over.
+      expect(afterClaim).toEqual(status === 404 ? [] : ['Open the link in your terminal to finish']);
+      if (status !== 404) {
+        // Said only once the link exists, so it is never a promise of a link that failed.
+        expect(routes().lastIndexOf('events')).toBeGreaterThan(routes().indexOf('authStart'));
+      }
+    });
+
+    it('falls back to the claim link when the claim keeps failing, and tells the page', async () => {
+      world.routes.claim = () => ({ status: 502, body: { error: 'failed' } });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(routes().filter((r) => r === 'claim')).toHaveLength(3);
+      expect(res.stdout).toContain("we couldn't reach your dashboard session");
+      expect(res.lines.at(-1)).toMatch(new RegExp(`^${world.siteUrl}/init/[a-f0-9]{32}$`));
+      expect(world.posts('status').at(-1).message).toBe('Open the link in your terminal to finish');
+      expect(world.posts('error')).toEqual([]);
     });
 
     it('reports the link as JSON with --json', async () => {
@@ -383,6 +487,8 @@ describe('init:oas <token>', () => {
       expect(res.status).toBe(1);
       expect(res.stderr).toContain('This repo is already connected to a Restless project.');
       expect(routes()).not.toContain('authStart');
+      // The token still takes posts, so the page is told rather than left at 97%.
+      expect(world.posts('error').map((p) => p.message)).toEqual(['This repo is already connected to a Restless project.']);
     });
 
     it('exits 1 when neither the claim nor the claim link can be made', async () => {
@@ -391,6 +497,17 @@ describe('init:oas <token>', () => {
       const res = await world.run(['init:oas', TOKEN]);
       expect(res.status).toBe(1);
       expect(res.stderr).toContain("Couldn't connect the project to your account");
+    });
+
+    it('shows the page an error, not "open the link", when there is no link to open', async () => {
+      world.routes.claim = () => ({ status: 409, body: { error: 'session_used' } });
+      world.routes.authStart = () => ({ status: 500, body: {} });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(world.posts('status').map((p) => p.message)).not.toContain('Open the link in your terminal to finish');
+      expect(world.posts('error')).toHaveLength(1);
+      expect(world.posts('error')[0].message).toContain("Couldn't connect the project to your account");
     });
   });
 

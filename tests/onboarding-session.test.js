@@ -262,6 +262,106 @@ describe('posting progress', () => {
     session.stop();
   });
 
+  describe('a phase that runs long', () => {
+    const beats = async (session, seconds) => {
+      session.startHeartbeat();
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+      session.stop();
+    };
+
+    it('creeps toward its ceiling with time, so the bar is never still', async () => {
+      vi.useFakeTimers();
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 3000 });
+
+      session.status('None found, writing one from the code', 25, { creepTo: 79 });
+      await beats(session, 36);
+
+      const sent = server.events().filter((e) => e.kind === 'activity').map((e) => e.progress);
+      expect(sent).toHaveLength(12);
+      // Moving on every beat early on, and never backwards.
+      expect(sent[0]).toBeGreaterThan(25);
+      expect(new Set(sent.slice(0, 6)).size).toBe(6);
+      expect(sent).toEqual([...sent].sort((a, b) => a - b));
+      // 36 seconds is how long the bar sat at 25 in the first real run.
+      expect(sent.at(-1)).toBeGreaterThan(45);
+      expect(sent.at(-1)).toBeLessThan(79);
+    });
+
+    it('never reaches the ceiling, however long the phase runs', async () => {
+      vi.useFakeTimers();
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 3000 });
+
+      session.status('None found, writing one from the code', 25, { creepTo: 79 });
+      await beats(session, 3600);
+      expect(session.progress).toBe(79);
+      expect(Math.max(...server.events().map((e) => e.progress))).toBe(79);
+    });
+
+    it('lets a real count win when it is further along, and never pulls it back', async () => {
+      vi.useFakeTimers();
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 3000 });
+      const setSpinner = session.spinner(null, () => 70);
+
+      session.status('None found, writing one from the code', 25, { creepTo: 79 });
+      setSpinner({ phase: 'Writing your spec', detail: '10 of 12 endpoints' });
+      await beats(session, 9);
+      expect(server.events().filter((e) => e.kind === 'activity').map((e) => e.progress)).toEqual([70, 70, 70]);
+    });
+
+    it('stops at the next status, which sets where the bar is from then on', async () => {
+      vi.useFakeTimers();
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 3000 });
+
+      session.status('None found, writing one from the code', 25, { creepTo: 79 });
+      await beats(session, 9);
+      session.status('Checking the file', 85);
+      await beats(session, 60);
+      expect(session.progress).toBe(85);
+    });
+
+    it('does not creep without a ceiling', async () => {
+      vi.useFakeTimers();
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 3000 });
+
+      session.status('Uploading to Restless', 92);
+      await beats(session, 60);
+      expect(session.progress).toBe(92);
+    });
+  });
+
+  describe('handing off to the claim link', () => {
+    it('tells the page where to look, once, then goes quiet', async () => {
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+      session.status('Connecting to your account', 97);
+      session.handOff();
+      session.handOff();
+      session.error('too late to be an error');
+      await session.flush();
+      expect(server.events()).toEqual([
+        { token: TOKEN, kind: 'status', message: 'Connecting to your account', progress: 97 },
+        { token: TOKEN, kind: 'status', message: 'Open the link in your terminal to finish', progress: 97 },
+      ]);
+      expect(session.settled).toBe('handed-off');
+    });
+
+    it('is not sent after an error: the page already shows the run failed', async () => {
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+      session.error("Couldn't connect the project to your account");
+      session.handOff();
+      await session.flush();
+      expect(server.events().map((e) => e.kind)).toEqual(['error']);
+    });
+  });
+
   it('sends one error, then nothing', async () => {
     const server = fakeServer();
     const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
@@ -318,6 +418,25 @@ describe('claiming', () => {
     expect(refused.calls).toHaveLength(1);
   });
 
+  it('re-sends a claim that timed out here, the same as a lost response', async () => {
+    const bodies = [];
+    let n = 0;
+    const fetchImpl = async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      // What AbortSignal.timeout raises when the server is still embedding a large spec.
+      if (++n === 1) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      return new Response(JSON.stringify({ claimed: true, project_slug: 'pets' }), { status: 200 });
+    };
+    const session = createSession({ token: TOKEN, fetchImpl, sleep });
+
+    expect(await session.claim({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: true, slug: 'pets' });
+    // The same token, project and real setup key: that is what the server answers 200 to.
+    expect(bodies).toEqual([
+      { token: TOKEN, project_id: 'p1', setup_key: 'sk1' },
+      { token: TOKEN, project_id: 'p1', setup_key: 'sk1' },
+    ]);
+  });
+
   it('gives up after three failed attempts', async () => {
     const server = fakeServer(() => ({ status: 502, json: { error: 'failed' } }));
     const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, sleep });
@@ -339,31 +458,43 @@ describe('claiming', () => {
       expect(session.settled).toBe('claimed');
     });
 
-    it.each([
-      [404, 'unknown_session'],
-      [409, 'session_used'],
-    ])('falls back on %i %s and goes quiet: that page is not this run\'s', async (status, error) => {
-      const server = fakeServer(() => ({ status, json: { error } }));
+    it('falls back on 404 and goes quiet: the server no longer knows this token', async () => {
+      const server = fakeServer(() => ({ status: 404, json: { error: 'unknown_session' } }));
       const { result, session } = await through(server);
-      expect(result).toEqual({ outcome: 'fallback', reason: error, status, setupKey: 'sk1' });
+      expect(result).toEqual({ outcome: 'fallback', reason: 'unknown_session', status: 404, setupKey: 'sk1' });
       expect(session.dead).toBe(true);
       session.status('more');
+      session.handOff();
       await session.flush();
       expect(server.events()).toEqual([]);
     });
 
-    it('says the project has an owner on 409 already_claimed', async () => {
-      const server = fakeServer(() => ({ status: 409, json: { error: 'already_claimed' } }));
-      expect((await through(server)).result).toEqual({ outcome: 'already-claimed' });
+    // The token still takes posts here, and its page is sitting at 97%.
+    it.each([
+      [409, 'session_used'],
+      [502, 'failed'],
+    ])('falls back on %i %s and leaves the page to the caller, who has a link to make first', async (status, error) => {
+      const server = fakeServer((url) => (url.endsWith('/claim') ? { status, json: { error } } : { status: 204 }));
+      const { result, session } = await through(server);
+      expect(result).toEqual({ outcome: 'fallback', reason: error, status, setupKey: 'sk1' });
+      expect(session.settled).toBeNull();
+      expect(session.dead).toBe(false);
+      expect(server.events()).toEqual([]);
+
+      session.handOff();
+      await session.flush();
+      expect(server.events().map((e) => [e.kind, e.message])).toEqual([['status', 'Open the link in your terminal to finish']]);
+      expect(session.settled).toBe('handed-off');
     });
 
-    it('falls back when the claim keeps failing, and tells the page where to look', async () => {
-      const server = fakeServer((url) => (url.endsWith('/claim') ? { status: 502, json: { error: 'failed' } } : { status: 204 }));
+    it('says the project has an owner on 409 already_claimed, and leaves the page to the caller', async () => {
+      const server = fakeServer((url) => (url.endsWith('/claim') ? { status: 409, json: { error: 'already_claimed' } } : { status: 204 }));
       const { result, session } = await through(server);
-      expect(result).toMatchObject({ outcome: 'fallback', reason: 'failed', status: 502 });
+      expect(result).toEqual({ outcome: 'already-claimed' });
+      // Unsettled, so the caller's error still reaches the page.
+      session.error('This repo is already connected to a Restless project.');
       await session.flush();
-      expect(server.events().map((e) => e.message)).toEqual(['Open the link in your terminal to finish connecting']);
-      expect(session.settled).toBe('handed-off');
+      expect(server.events().map((e) => e.kind)).toEqual(['error']);
     });
 
     it('waits for the progress already posted before it claims', async () => {
