@@ -187,6 +187,24 @@ describe('init <token> inside a coding agent', () => {
       expect(world.calls.slice(before).map((c) => c.route)).not.toContain('claim');
     });
 
+    it('does not spend the token when the spec cannot be staged again under a renewed key', async () => {
+      let inits = 0;
+      let uploads = 0;
+      world.routes.init = () => ({ status: 201, body: { project_id: 'p1', setup_key: `sk${++inits}` } });
+      world.routes.claim = () => ({ status: 401, body: { error: 'setup_key_invalid' } });
+      world.routes.oas = () => (++uploads === 1 ? { status: 201, body: {} } : { status: 500, body: { error: 'failed' } });
+      await register();
+      await agent(['key', '--json']);
+      const res = await agent(['login']);
+
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain('OAS upload failed (HTTP 500)');
+      expect(res.stdout).not.toContain('Your API is in Restless');
+      expect(world.calls.filter((c) => c.route === 'claim')).toHaveLength(1);
+      expect(world.calls.map((c) => c.route)).not.toContain('authStart');
+      expect(stored()).toHaveLength(1);
+    });
+
     it('keeps the token after a claim the server failed, so a later login can still claim', async () => {
       world.routes.claim = () => ({ status: 502, body: { error: 'failed' } });
       await register();

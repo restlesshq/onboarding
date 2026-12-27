@@ -244,6 +244,15 @@ export default async function setupAccount({
       setSpinner?.('');
       return alreadyClaimed();
     }
+    if (claim.outcome === 'unstaged') {
+      // The setup key was renewed and the spec didn't make it back up under
+      // the new one. Nothing was claimed, and a link now would claim a
+      // project with no spec, so stop the way a failed upload does above.
+      setSpinner?.('');
+      update({ status: 'failed', message: [`  ${red('✗')} ${claim.error}`] });
+      debug.markUnfinished("we couldn't upload your spec to claim the project");
+      return { apiKey };
+    }
     // A renewed key is the live one: the claim link below must use it.
     if (claim.setupKey) setupKey = claim.setupKey;
     direct = claim.outcome === 'claimed'

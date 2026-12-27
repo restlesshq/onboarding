@@ -483,7 +483,8 @@ npx restless init:events --type "order.shipped=An order shipped" --broadcast api
    its progress to the onboarding page as it runs. Those reports carry the name
    of the step it is on, counts ("12 of 30 endpoints"), and the path of your
    OpenAPI file within the repo. Never code, shell commands, other file paths,
-   or keys.
+   or keys. If the run fails, the page shows the one-line reason, with any
+   path in it removed; the details stay in your terminal.
  - `npx restless feedback` sends only what you typed (the message, any
    `--context`, the email if you gave one) plus the request id, and at a terminal
    it shows you all of that and asks before sending.

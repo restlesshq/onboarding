@@ -277,6 +277,28 @@ describe('init:oas <token>', () => {
       expect(oas.map((c) => c.body.setup_key)).toEqual(['sk1', 'sk2']);
     });
 
+    it('does not claim when the spec cannot be staged again under the renewed key', async () => {
+      let inits = 0;
+      let uploads = 0;
+      // An expired setup key answers 401 here; 410 is the rare race.
+      world.routes.claim = () => ({ status: 401, body: { error: 'setup_key_invalid' } });
+      world.routes.init = () => ({ status: 201, body: { project_id: 'p1', setup_key: `sk${++inits}` } });
+      world.routes.oas = () => (++uploads === 1 ? { status: 201, body: {} } : { status: 500, body: { error: 'failed' } });
+
+      const res = await world.run(['init:oas', TOKEN]);
+
+      // The first upload worked, so without this check the run would claim an
+      // empty project and print "Uploaded ... Your API is in Restless" for it.
+      expect(res.status).toBe(1);
+      expect(res.stdout).not.toContain('Your API is in Restless');
+      expect(res.stdout).not.toContain('Uploaded docs/openapi.json');
+      expect(res.stderr).toContain('OAS upload failed (HTTP 500)');
+      // One claim, with the old key. The token is not spent on a project with no spec.
+      expect(world.calls.filter((c) => c.route === 'claim')).toHaveLength(1);
+      expect(routes()).not.toContain('authStart');
+      expect(world.posts('error').map((p) => p.message)).toEqual(["Your OpenAPI file couldn't be uploaded"]);
+    });
+
     it('retries a claim the server failed, rather than giving up on it', async () => {
       let claims = 0;
       world.routes.claim = () => (++claims === 1
@@ -405,6 +427,18 @@ describe('init:oas <token>', () => {
       expect(res.stdout).toContain('Found 2 APIs in this repo. Setting up Pets');
       expect(res.stdout).toContain('Billing (--api services/billing)');
       expect(res.lines.at(-2)).toBe('Your API is in Restless');
+    });
+
+    it('names the directory in the terminal and not on the page when --api holds no API', async () => {
+      fs.mkdirSync(path.join(world.repo, 'services', 'web'), { recursive: true });
+      const billing = { ...PETS_API, name: 'Billing', rootDir: 'services/billing' };
+      world.installCodex({ apis: [PETS_API, billing], spec: SPEC });
+      const res = await world.run(['init:oas', TOKEN, '--api', 'services/web']);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr.trim()).toBe('No API found in services/web.');
+      expect(res.stdout).toContain('Billing (--api services/billing)');
+      expect(world.posts('error').map((p) => p.message)).toEqual(['No API found in [path]']);
     });
 
     it('points the scan at --api, and sets up the API found there', async () => {
@@ -559,7 +593,8 @@ describe('init:oas <token>', () => {
       const res = await world.run(['init:oas', TOKEN]);
       expect(res.status).toBe(1);
       expect(res.stderr).toContain('OAS upload failed (HTTP 413)');
-      expect(world.posts('error')).toHaveLength(1);
+      // The terminal quotes the server's reply. The page gets a fixed line.
+      expect(world.posts('error').map((p) => p.message)).toEqual(["Your OpenAPI file couldn't be uploaded"]);
       // An unclaimed token is still good for a retry: nothing claimed it.
       expect(routes()).not.toContain('claim');
     });

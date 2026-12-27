@@ -15,7 +15,7 @@ import { hashWriteKey, stageForClaim, startClaimLink } from '../lib/project-init
 import { onReportedError, isFatalExit } from '../lib/errors.js';
 import {
   DONE_LINE, ONBOARDING_URL, positionals, findSessionToken, openSession, endpointFraction,
-  claimThroughSession,
+  claimThroughSession, publicReason,
 } from '../lib/onboarding-session.js';
 import generateOas from './generate-oas.js';
 import { provisionProjectKey } from './prepare-account.js';
@@ -188,11 +188,15 @@ export async function runInitOas({
   let session = null;
   let failed = false;
 
-  /** End the run as a failure: the page, stderr, the JSON result, the exit code. */
-  function fail(reason, { details = [], code = 'unknown', userError = false } = {}) {
+  /**
+   * End the run as a failure: the page, stderr, the JSON result, the exit code.
+   * `page` is what the onboarding page shows instead, for a reason that quotes
+   * something (a server's reply, a parser's complaint) the page shouldn't.
+   */
+  function fail(reason, { details = [], code = 'unknown', userError = false, page = reason } = {}) {
     if (failed) return 1;
     failed = true;
-    session?.error(reason);
+    session?.error(publicReason(page));
     debug.log('init-oas.error', { reason, details });
     if (userError) debug.skipReport(`init-oas: ${code}`);
     telemetry.recordError(code);
@@ -380,9 +384,12 @@ export async function runInitOas({
     }
     const { artifacts } = staged;
     if (artifacts.oas === 'claimed') return alreadyConnected();
-    if (artifacts.oas !== 'uploaded') {
-      return fail(artifacts.error || `Couldn't upload ${api.oasFile}.`, { code: 'oas-upload-failed' });
-    }
+    const uploadFailed = (error) => fail(error || `Couldn't upload ${api.oasFile}.`, {
+      code: 'oas-upload-failed',
+      // The reason quotes the server's reply or the spec reader's parse error.
+      page: "Your OpenAPI file couldn't be uploaded",
+    });
+    if (artifacts.oas !== 'uploaded') return uploadFailed(artifacts.error);
     if (artifacts.settings === 'failed') console.log(`  ${yellow('!')} ${dim(artifacts.settingsError || 'Settings upload skipped.')}`);
 
     // ── 6. Claim it into the account the token belongs to ─────────
@@ -391,6 +398,9 @@ export async function runInitOas({
       session, rootDir, apiRootDir, projectId, setupKey: staged.setupKey, writeKeyHash, fetchImpl,
     });
     if (claim.outcome === 'already-claimed') return alreadyConnected();
+    // The setup key was renewed and the spec didn't make it back up. Nothing
+    // was claimed, so the token is still good for another run.
+    if (claim.outcome === 'unstaged') return uploadFailed(claim.error);
 
     const envRel = project.envFile ? path.relative(packageDir, project.envFile) : null;
     const envIgnoredByGit = envGit.state === 'no-git' ? null : envGit.state === 'ignored' || envGit.state === 'added';
@@ -430,6 +440,7 @@ export async function runInitOas({
       if (!link.ok) {
         return fail(`Couldn't connect the project to your account (${link.error}).`, {
           code: 'account-claim-failed',
+          page: "Couldn't connect the project to your account",
           details: [`Your spec is uploaded. Run npx ${CLI_NAME} login for a link to claim it.`],
         });
       }

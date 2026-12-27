@@ -115,6 +115,15 @@ export async function claimAtLogin({ session, artifacts, rootDir, projectId, set
 
   session.status('Connecting to your account', 97);
   const claim = await claimThroughSession({ session, rootDir, projectId, setupKey, writeKeyHash });
+  if (claim.outcome === 'unstaged') {
+    // The setup key was renewed and the spec didn't make it back up under the
+    // new one. Nothing was claimed, so running this again can still claim.
+    debug.log('error', { headline: claim.error });
+    if (asJson) console.log(JSON.stringify({ ok: false, error: claim.error }, null, 2));
+    else console.log(red(`\n  ✗ ${claim.error}\n`) + dim(`  Run npx ${CLI_NAME} login again.\n`));
+    debug.reportAfterRetry();
+    return { exitCode: 1 };
+  }
   if (claim.outcome !== 'claimed') {
     debug.log('login.session-fallback', { outcome: claim.outcome, reason: claim.reason });
     return { setupKey: claim.setupKey || setupKey };

@@ -167,6 +167,23 @@ describe('setupAccount with an onboarding session', () => {
     expect(JSON.parse(fetchSpy.mock.calls[0][1].body).setupKey).toBe('sk-renewed');
   });
 
+  it('stops without claiming, or a link, when the spec cannot be staged again under the renewed key', async () => {
+    const { session, claims } = await onboardingWith({ status: 401, json: { error: 'setup_key_invalid' } });
+    renew.result = { setupKey: 'sk-renewed', artifacts: { oas: 'failed', error: 'OAS upload failed (HTTP 500).' } };
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { result, last, text } = await run({ onboarding: session });
+
+    // One claim, with the old key: the token is not spent on a project with no spec.
+    expect(claims.map((c) => c.setup_key)).toEqual(['sk']);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(last.status).toBe('failed');
+    expect(text).toContain('OAS upload failed (HTTP 500).');
+    expect(result).toEqual({ apiKey: 'rk_1' });
+    expect(session.settled).toBeNull();
+  });
+
   it('leaves the page unsettled when the claim link cannot be made, so the failure reaches it', async () => {
     const { session, posts } = await onboardingWith({ status: 409, json: { error: 'session_used' } });
     vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 500 })));

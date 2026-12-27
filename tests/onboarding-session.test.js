@@ -134,6 +134,26 @@ describe('what a progress post may say', () => {
     expect(publicReason('No code found under /Users/me/app.')).toBe('No code found in this folder');
     expect(publicReason("Couldn't find Claude Code or Codex.")).toBe("Couldn't find Claude Code or Codex.");
   });
+
+  // An error post is a headline some step raised, not a fixed phrase from here.
+  it('takes any path inside the repo out of a failure the page is shown', () => {
+    expect(publicReason('No API found in services/billing.')).toBe('No API found in [path]');
+    expect(publicReason("Install didn't complete - @restlessai/sdk isn't reachable from apps/api."))
+      .toBe("Install didn't complete - @restlessai/sdk isn't reachable from [path]");
+    expect(publicReason('Could not read src\\routes\\users.js')).toBe('Could not read [path]');
+  });
+
+  it('keeps a URL, a package name and a plain sentence as they are', () => {
+    expect(publicReason("Couldn't register this project with https://app.restless.ai."))
+      .toBe("Couldn't register this project with https://app.restless.ai.");
+    expect(publicReason('This looks like a documentation site, not the server that serves your API.'))
+      .toBe('This looks like a documentation site, not the server that serves your API.');
+    expect(publicReason('Run npm install @restlessai/sdk first')).toBe('Run npm install @restlessai/sdk first');
+  });
+
+  it('shows only the first line of a failure', () => {
+    expect(publicReason('The model stopped\n    at run (lib/ai.js:10:3)')).toBe('The model stopped');
+  });
 });
 
 describe('posting progress', () => {
