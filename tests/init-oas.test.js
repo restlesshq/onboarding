@@ -1,0 +1,503 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { createWorld, PETS_API, SPEC, TOKEN } from './helpers/onboarding-stub.js';
+
+// Every case starts the real CLI at least once, several of them four times over.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
+// The real bin, a temp HOME and repo, and a local stub for the dashboard.
+describe('init:oas <token>', () => {
+  let world;
+  beforeEach(async () => { world = await createWorld(); });
+  afterEach(async () => { await world.close(); });
+
+  const routes = () => world.calls.map((c) => c.route);
+
+  describe('the token', () => {
+    it('prints usage and exits 1 without one, before any request', async () => {
+      const res = await world.run(['init:oas']);
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain('npx restless init:oas <token>');
+      expect(res.stderr).toContain('init:oas needs the token from your dashboard');
+      expect(world.calls).toEqual([]);
+      // A missing argument is not a failed setup: no "send debugging info" offer.
+      expect(res.stdout).not.toContain('submit-debug');
+    });
+
+    it('rejects a malformed one without echoing it or logging it', async () => {
+      const cut = TOKEN.slice(0, 31);
+      const res = await world.run(['init:oas', cut]);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain("That isn't a token from your dashboard");
+      expect(res.stdout + res.stderr).not.toContain(cut);
+      expect(world.debugLog()).not.toContain(cut);
+      expect(world.calls).toEqual([]);
+    });
+
+    it('is found after a flag, and under the spaced form', async () => {
+      world.routes.events = () => ({ status: 404, body: { error: 'unknown_session' } });
+      for (const args of [['init:oas', '--json', TOKEN], ['init', 'oas', TOKEN], ['init:oas', '--api', '.', TOKEN]]) {
+        world.calls.length = 0;
+        const res = await world.run(args);
+        expect(res.status).toBe(1);
+        expect(world.calls[0]).toMatchObject({ route: 'events', body: { token: TOKEN } });
+      }
+    });
+
+    it('exits 1 on an expired one before doing any work', async () => {
+      world.mappedRepo();
+      world.installCodex();
+      world.routes.events = () => ({ status: 404, body: { error: 'unknown_session' } });
+
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr.trim()).toBe(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+      // One request, the check itself, and nothing registered or written.
+      expect(world.calls).toHaveLength(1);
+      expect(world.calls[0]).toMatchObject({
+        route: 'events', body: { token: TOKEN, kind: 'status', message: 'Started', progress: 1 },
+      });
+      expect(fs.existsSync(path.join(world.repo, '.env'))).toBe(false);
+      // The user's to fix with a new command, so no bug-report offer.
+      expect(res.stdout).not.toContain('submit-debug');
+      expect(world.debugLog()).toContain('report.skip');
+    });
+  });
+
+  describe('the happy path', () => {
+    beforeEach(() => {
+      world.mappedRepo();
+      world.installCodex();
+    });
+
+    it('posts progress, uploads the spec, claims, and ends on the done line', async () => {
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      // Exactly this line, on its own, then the project's URL, last.
+      expect(res.stdout.split('\n').filter(Boolean).slice(-2)).toEqual([
+        'Your API is in Restless',
+        `${world.siteUrl}/api/pets`,
+      ]);
+
+      // The token check comes first, before the project exists.
+      expect(routes()[0]).toBe('events');
+      expect(world.posts()[0]).toEqual({ token: TOKEN, kind: 'status', message: 'Started', progress: 1 });
+      expect(routes().indexOf('events')).toBeLessThan(routes().indexOf('init'));
+
+      // Phase changes, in order, in plain words, with progress that only rises.
+      const statuses = world.posts('status');
+      expect(statuses.map((s) => s.message)).toEqual([
+        'Started',
+        'Checking your coding agent',
+        'Looking for an OpenAPI file',
+        'Found docs/openapi.json',
+        'Uploading to Restless',
+        'Connecting to your account',
+      ]);
+      const progress = statuses.map((s) => s.progress);
+      expect(progress).toEqual([...progress].sort((a, b) => a - b));
+      // 100 is the server's to set, when the claim succeeds.
+      expect(Math.max(...progress)).toBe(97);
+      expect(world.posts('error')).toEqual([]);
+
+      // Staged before the claim, and claimed with both the token and the setup key.
+      expect(routes().indexOf('oas')).toBeLessThan(routes().indexOf('claim'));
+      expect(routes().indexOf('settings')).toBeLessThan(routes().indexOf('claim'));
+      const claim = world.calls.find((c) => c.route === 'claim');
+      expect(claim.body).toEqual({ token: TOKEN, project_id: 'p1', setup_key: 'sk1' });
+      // No sign-in, no claim link.
+      expect(routes()).not.toContain('authStart');
+    });
+
+    it('registers the way init does: the key in .env, the project in settings', async () => {
+      await world.run(['init:oas', TOKEN]);
+
+      const env = fs.readFileSync(path.join(world.repo, '.env'), 'utf8');
+      expect(env).toMatch(/^RESTLESS_KEY=rstlss_[a-f0-9]{64}$/m);
+      const settings = JSON.parse(fs.readFileSync(path.join(world.repo, '.restless', 'settings.json'), 'utf8'));
+      expect(settings.apis[0]).toMatchObject({ projectId: 'p1', oasFile: 'docs/openapi.json' });
+
+      // The server is told who set it up, and only ever sees the key's hash.
+      const init = world.calls.find((c) => c.route === 'init');
+      expect(init.body).toMatchObject({ setup_source: 'agent', setup_agent: 'codex' });
+      expect(init.body.write_key_hash).toMatch(/^[a-f0-9]{64}$/);
+      expect(JSON.stringify(world.calls)).not.toContain(env.match(/rstlss_[a-f0-9]+/)[0]);
+    });
+
+    it('never puts the token in a URL, the repo, the debug log or telemetry', async () => {
+      const res = await world.run(['init:oas', TOKEN], {
+        // Print what telemetry would send instead of sending it.
+        env: { RESTLESS_TELEMETRY_DEBUG: '1', DO_NOT_TRACK: '' },
+      });
+      expect(res.status).toBe(0);
+
+      expect(world.calls.every((c) => !c.url.includes(TOKEN))).toBe(true);
+      expect(world.repoText()).not.toContain(TOKEN);
+      expect(world.debugLog()).not.toContain(TOKEN);
+      // The log still records that a token was passed, just not what it was.
+      expect(world.debugLog()).toContain('[REDACTED]');
+
+      const telemetry = res.stderr.slice(res.stderr.indexOf('[telemetry]'));
+      expect(telemetry).toContain('"command": "init-oas"');
+      expect(telemetry).not.toContain(TOKEN);
+      // Nothing was left behind for a later command either: the token is spent.
+      expect(fs.existsSync(path.join(world.home, '.restless', 'onboarding'))).toBe(false);
+    });
+
+    it('sends only phase names, counts and the spec path: never an absolute path', async () => {
+      await world.run(['init:oas', TOKEN]);
+      for (const post of world.posts()) {
+        expect(post.message).not.toContain(world.tmp);
+        expect(post.message).not.toMatch(/(^|\s)\//);
+        expect(post.message.length).toBeLessThanOrEqual(500);
+      }
+    });
+
+    it('prints one JSON document on stdout with --json, and progress on stderr', async () => {
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+      expect(res.status).toBe(0);
+      expect(JSON.parse(res.stdout)).toEqual({
+        ok: true,
+        claimed: true,
+        message: 'Your API is in Restless',
+        url: `${world.siteUrl}/api/pets`,
+        projectSlug: 'pets',
+        projectId: 'p1',
+        oasFile: 'docs/openapi.json',
+        endpoints: 2,
+        generated: false,
+        envFile: '.env',
+        envIgnoredByGit: true,
+      });
+      expect(res.stderr).toContain('Uploaded docs/openapi.json');
+    });
+
+    it('does the work itself under a coding agent instead of printing the playbook', async () => {
+      const res = await world.run(['init:oas', TOKEN], { env: { RESTLESS_AGENT: 'codex', CLAUDECODE: '1' } });
+      expect(res.status).toBe(0);
+      expect(res.stdout).not.toContain('instructions for');
+      expect(res.stdout).toContain('Your API is in Restless');
+    });
+
+    it('keeps posting after a 429: only a 404 means stop', async () => {
+      let n = 0;
+      world.routes.events = () => (++n === 3 ? { status: 429, body: { error: 'session_full' } } : { status: 204 });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(0);
+      expect(world.posts('status').at(-1).message).toBe('Connecting to your account');
+    });
+
+    it('renews an expired setup key, stages again, and retries the claim', async () => {
+      let claims = 0;
+      let inits = 0;
+      world.routes.claim = () => (++claims === 1
+        ? { status: 410, body: { error: 'expired' } }
+        : { status: 200, body: { claimed: true, project_slug: 'pets' } });
+      world.routes.init = () => ({ status: 201, body: { project_id: 'p1', setup_key: `sk${++inits}` } });
+
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('Your API is in Restless');
+      const claimCalls = world.calls.filter((c) => c.route === 'claim');
+      expect(claimCalls.map((c) => c.body.setup_key)).toEqual(['sk1', 'sk2']);
+      // Same project both times: the token is bound to it after the first attempt.
+      expect(claimCalls.map((c) => c.body.project_id)).toEqual(['p1', 'p1']);
+      // The spec went up again under the new key, before the second claim.
+      const oas = world.calls.filter((c) => c.route === 'oas');
+      expect(oas.map((c) => c.body.setup_key)).toEqual(['sk1', 'sk2']);
+    });
+
+    it('retries a claim the server failed, rather than giving up on it', async () => {
+      let claims = 0;
+      world.routes.claim = () => (++claims === 1
+        ? { status: 502, body: { error: 'failed' } }
+        : { status: 200, body: { claimed: true, project_slug: 'pets' } });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(0);
+      expect(claims).toBe(2);
+      expect(routes()).not.toContain('authStart');
+    });
+  });
+
+  describe('a repo with no OpenAPI file', () => {
+    beforeEach(() => world.codeRepo());
+
+    it('writes one from the code, uploads it, and claims', async () => {
+      world.installCodex({ apis: [PETS_API], spec: SPEC });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(res.lines.slice(-2)).toEqual(['Your API is in Restless', `${world.siteUrl}/api/pets`]);
+      expect(world.posts('status').map((s) => [s.message, s.progress])).toEqual([
+        ['Started', 1],
+        ['Checking your coding agent', 5],
+        ['Looking for an OpenAPI file', 10],
+        ['None found, writing one from the code', 25],
+        ['Checking the file', 85],
+        ['Uploading to Restless', 92],
+        ['Connecting to your account', 97],
+      ]);
+
+      // Two model runs: find the API, write the spec. No test request is picked.
+      expect(world.prompts()).toHaveLength(2);
+      const written = JSON.parse(fs.readFileSync(path.join(world.repo, '.restless', 'openapi.json'), 'utf8'));
+      expect(Object.keys(written.paths)).toEqual(['/pets', '/pets/{id}']);
+      expect(JSON.parse(world.calls.find((c) => c.route === 'oas').body.oas_raw).paths).toEqual(written.paths);
+      const settings = JSON.parse(fs.readFileSync(path.join(world.repo, '.restless', 'settings.json'), 'utf8'));
+      expect(settings.apis[0]).toMatchObject({
+        name: 'Pets', oasFile: '.restless/openapi.json', oasSource: { kind: 'ai' }, projectId: 'p1',
+      });
+      expect(settings.apis[0].testCurl).toBeUndefined();
+    });
+
+    it('posts what it is doing every few seconds: the phase, never the tool call', async () => {
+      // Each model run outlasts one heartbeat.
+      world.installCodex({ apis: [PETS_API], spec: SPEC, delayMs: 3600 });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      const activity = world.posts('activity');
+      expect(activity.length).toBeGreaterThanOrEqual(2);
+      for (const post of activity) {
+        // The fake model ran `cat <absolute path>/server.js`. None of that is sent.
+        expect(post.message).toMatch(/^[A-Za-z][A-Za-z' ]*(: \d+ of \d+ endpoints)?$/);
+        expect(post.progress).toBeGreaterThanOrEqual(10);
+        expect(post.progress).toBeLessThan(100);
+      }
+      const sent = JSON.stringify(world.posts());
+      expect(sent).not.toContain(world.tmp);
+      expect(sent).not.toContain('server.js');
+      expect(sent).not.toContain('cat ');
+      // While the terminal, which is the user's own, still shows a line for each.
+      expect(res.stdout).toContain('Checking files');
+    }, 30_000);
+
+    it('exits non-zero when the scan finds no API, and says what the repo is', async () => {
+      world.installCodex({ apis: [], repoKind: 'frontend', repoKindReason: 'React app, no server' });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr.trim()).toBe('This looks like a frontend with no server, not the server that serves your API.');
+      expect(res.stdout).toContain('React app, no server');
+      expect(world.posts('error').map((p) => p.message)).toEqual([
+        'This looks like a frontend with no server, not the server that serves your API.',
+      ]);
+      expect(routes()).not.toContain('init');
+      expect(routes()).not.toContain('claim');
+    });
+
+    it('exits non-zero when the scan finds nothing and cannot say why', async () => {
+      world.installCodex({ apis: [] });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr.trim()).toBe("We couldn't find an API in this repo.");
+      expect(res.stdout).toContain('--api <dir>');
+      expect(world.posts('error')).toHaveLength(1);
+    });
+
+    it('exits non-zero with one line on stderr when the model run itself fails', async () => {
+      world.installCodex({ apis: [PETS_API] });
+      fs.writeFileSync(path.join(world.bin, 'codex'), '#!/bin/sh\necho "boom: stack line one" >&2\necho "stack line two" >&2\nexit 3\n');
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr.trim().split('\n')).toHaveLength(1);
+      // What a thrown error says is anyone's guess, so the page gets a fixed line.
+      expect(world.posts('error').map((p) => p.message)).toEqual(['Setup hit an unexpected error']);
+    });
+
+    it('takes the first of several APIs the scan finds, and names the rest', async () => {
+      const billing = { ...PETS_API, name: 'Billing', rootDir: 'services/billing' };
+      world.installCodex({ apis: [PETS_API, billing], spec: SPEC });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('Found 2 APIs in this repo. Setting up Pets');
+      expect(res.stdout).toContain('Billing (--api services/billing)');
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+    });
+
+    it('points the scan at --api, and sets up the API found there', async () => {
+      world.writeRepo('services/billing/server.js', "require('express')().get('/invoices', () => {});\n");
+      const billing = { ...PETS_API, name: 'Billing', rootDir: 'services/billing', endpoints: ['GET /invoices'] };
+      world.installCodex({ apis: [PETS_API, billing], spec: SPEC });
+      const res = await world.run(['init:oas', TOKEN, '--api', 'services/billing']);
+
+      expect(res.status).toBe(0);
+      expect(world.prompts()[0]).toContain('The API to set up is in the directory "services/billing"');
+      const settings = JSON.parse(fs.readFileSync(path.join(world.repo, '.restless', 'settings.json'), 'utf8'));
+      expect(settings.apis.map((a) => a.name)).toEqual(['Billing']);
+    });
+  });
+
+  describe('a rejected claim', () => {
+    beforeEach(() => {
+      world.mappedRepo();
+      world.installCodex();
+    });
+
+    it.each([
+      ['an unknown session', 404, 'unknown_session', 'this command expired or was already used'],
+      ['a token spent on another project', 409, 'session_used', 'this command was already used for another project'],
+    ])('falls back to the claim link on %s', async (_label, status, error, why) => {
+      world.routes.claim = () => ({ status, body: { error } });
+
+      const res = await world.run(['init:oas', TOKEN]);
+
+      // The spec is uploaded and the link works, so the work isn't thrown away.
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('Uploaded docs/openapi.json');
+      expect(res.stdout).toContain(why);
+      expect(res.stdout).not.toContain('Your API is in Restless');
+
+      // Today's claim link: the setup key handed over up front, the URL carrying only a fresh token.
+      const start = world.calls.find((c) => c.route === 'authStart');
+      expect(start.body).toMatchObject({ projectId: 'p1', setupKey: 'sk1' });
+      expect(start.body.token).toMatch(/^[a-f0-9]{32}$/);
+      expect(start.body.token).not.toBe(TOKEN);
+      expect(res.lines.at(-1)).toBe(`${world.siteUrl}/init/${start.body.token}`);
+
+      // The page this token belonged to hears nothing more, and no error.
+      expect(world.posts('error')).toEqual([]);
+      const afterClaim = world.calls.slice(world.calls.findIndex((c) => c.route === 'claim'));
+      expect(afterClaim.filter((c) => c.route === 'events' && c.body.kind !== 'activity')).toEqual([]);
+    });
+
+    it('reports the link as JSON with --json', async () => {
+      world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+      expect(res.status).toBe(0);
+      const json = JSON.parse(res.stdout);
+      expect(json).toMatchObject({ ok: true, claimed: false, oasFile: 'docs/openapi.json' });
+      expect(json.claimUrl).toMatch(new RegExp(`^${world.siteUrl}/init/[a-f0-9]{32}$`));
+    });
+
+    it('exits 1 when the project already has an owner', async () => {
+      world.routes.claim = () => ({ status: 409, body: { error: 'already_claimed' } });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('This repo is already connected to a Restless project.');
+      expect(routes()).not.toContain('authStart');
+    });
+
+    it('exits 1 when neither the claim nor the claim link can be made', async () => {
+      world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
+      world.routes.authStart = () => ({ status: 500, body: {} });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain("Couldn't connect the project to your account");
+    });
+  });
+
+  describe('failures exit non-zero, with a reason on stderr and an error on the page', () => {
+    it('no code in the repo', async () => {
+      world.installCodex();
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('No code found under');
+      expect(world.posts('error')).toHaveLength(1);
+      // The page is told what happened, without the path the terminal shows.
+      expect(world.posts('error')[0].message).toBe('No code found in this folder');
+      expect(routes()).not.toContain('init');
+      expect(routes()).not.toContain('claim');
+    });
+
+    it('a docs site, which init would stop on with exit 0', async () => {
+      world.installCodex();
+      world.writeRepo('package.json', { name: 'docs', dependencies: { '@docusaurus/core': '^3' } });
+      world.writeRepo('docusaurus.config.js', 'module.exports = {};\n');
+      for (let i = 0; i < 6; i++) world.writeRepo(`docs/page-${i}.md`, `# Page ${i}\n`);
+
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('This looks like a documentation site, not the server that serves your API.');
+      expect(world.posts('error').map((p) => p.message)).toEqual([
+        'This looks like a documentation site, not the server that serves your API.',
+      ]);
+      expect(routes()).not.toContain('init');
+    });
+
+    it('no coding agent installed', async () => {
+      world.mappedRepo();
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(1);
+      expect(res.stderr.trim()).toBe('This needs Claude Code or Codex, installed and signed in.');
+      expect(world.posts('error').map((p) => p.message)).toEqual([
+        'This needs Claude Code or Codex, installed and signed in.',
+      ]);
+      expect(routes()).not.toContain('init');
+    });
+
+    it('the spec upload is refused', async () => {
+      world.mappedRepo();
+      world.installCodex();
+      world.routes.oas = () => ({ status: 413, body: { error: 'too_large' } });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('OAS upload failed (HTTP 413)');
+      expect(world.posts('error')).toHaveLength(1);
+      // An unclaimed token is still good for a retry: nothing claimed it.
+      expect(routes()).not.toContain('claim');
+    });
+
+    it('a failure as JSON with --json', async () => {
+      world.installCodex();
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+      expect(res.status).toBe(1);
+      expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: expect.stringContaining('No code found') });
+    });
+
+    it('--api naming a directory that is not there', async () => {
+      world.mappedRepo();
+      world.installCodex();
+      const res = await world.run(['init:oas', TOKEN, '--api', 'services/nope']);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('--api services/nope: no such directory here.');
+    });
+  });
+
+  describe('several APIs in one repo', () => {
+    beforeEach(() => {
+      world.installCodex();
+      world.writeRepo('package.json', { name: 'mono', dependencies: { express: '^4' } });
+      world.writeRepo('.gitignore', '.env\n');
+      world.writeRepo('services/pets/openapi.json', JSON.stringify({ ...JSON.parse(SPEC_FOR('Pets')) }));
+      world.writeRepo('services/billing/openapi.json', SPEC_FOR('Billing'));
+      world.writeRepo('.restless/settings.json', {
+        apis: ['pets', 'billing'].map((name) => ({
+          name, rootDir: `services/${name}`, oasFile: `services/${name}/openapi.json`, language: 'javascript',
+          oasSource: { kind: 'found', path: `services/${name}/openapi.json` },
+        })),
+      });
+    });
+
+    it('takes the first, and prints the others with the flag that picks them', async () => {
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('Uploaded services/pets/openapi.json');
+      expect(res.stdout).toContain('billing (--api services/billing)');
+    });
+
+    it('takes the one --api names', async () => {
+      const res = await world.run(['init:oas', TOKEN, '--api', 'services/billing']);
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('Uploaded services/billing/openapi.json');
+    });
+  });
+});
+
+function SPEC_FOR(title) {
+  return JSON.stringify({
+    openapi: '3.0.3',
+    info: { title, version: '1' },
+    servers: [{ url: `https://${title.toLowerCase()}.example` }],
+    paths: { '/things': { get: { responses: { 200: { description: 'ok' } } } } },
+  });
+}

@@ -7,13 +7,13 @@ import { mergeSpecs, planSpecGroups, countOperations as countMergedOperations } 
 import { bold, dim, green, red, yellow, cyan, ask, askWithPreview, askYesNo, singleSelect, multiSelect } from '../lib/ui.js';
 import { guessBaseUrl } from '../lib/base-url.js';
 import { PLACEHOLDER_DOMAIN, settleGeneratedServers } from '../lib/spec-base-url.js';
-import { loadSettings, saveSettings, upsertApi, usablePrefix } from '../lib/settings.js';
+import { apiDirKey, loadSettings, saveSettings, upsertApi, usablePrefix } from '../lib/settings.js';
 import * as telemetry from '../lib/telemetry.js';
 import { startStep } from '../lib/step-template.js';
 import { fatalError } from '../lib/errors.js';
 import { scanCodebase } from '../lib/find-endpoints.js';
 import { scanFor } from '../lib/scanners.js';
-import { detectStack, docsRepoMessage, stackCheckDisabled, unsupportedStackMessage } from '../lib/detect-stack.js';
+import { detectStack, docsRepoMessage, noCodeMessage, stackCheckDisabled, unsupportedStackMessage } from '../lib/detect-stack.js';
 import { SUPPORTED_LANGUAGES_LABEL } from '../lib/sdk-writers/index.js';
 import { extractJson } from '../lib/extract-json.js';
 import { findOasCandidates } from '../lib/find-oas.js';
@@ -696,6 +696,8 @@ async function finalizeApi({
   endpoints = [],
   replacePlaceholderDomain = false,
   oasSource = null,
+  unattended = false,
+  skipTestCurl = false,
 }) {
   // Everything from here on is a question for the user, and a spinner must
   // never be up while we wait on one - it reads as "still working" next to a
@@ -749,27 +751,40 @@ async function finalizeApi({
   const guess = guessBaseUrl({ dirs: [apiDirAbs, packageDir, rootDir], oas: oasDoc });
   debug.log('generate-oas.base-url-guess', guess || { url: null });
 
-  update({ sub: { 0: 'done' }, activeSub: 1, message: [
-    `  ${bold("What's your API's base URL in production?")}`,
-    '',
-    guess
-      ? `  ${dim(`We found this in ${guess.source} - press enter to keep it, or edit it.`)}`
-      : `  ${dim(`So we know ${firstEndpoint} lives at <base-url>${firstEndpoint}.`)}`,
-  ]});
-  // The guess is prefilled into the line editor, not just accepted for them:
-  // backspace / arrows work, so a near-miss is a quick fix rather than a
-  // retype from scratch. The line underneath shows a real request URL built
-  // from whatever is currently typed, so a missing scheme or a stray
-  // trailing path is obvious before they hit enter.
-  const domain = (await askWithPreview(`\n  ${cyan('❯')} `, {
-    defaultValue: guess?.url || '',
-    // What they typed stays solid; the example path is dim, since it's the
-    // illustrative half of the line.
-    preview: (value) => {
-      const base = value.trim().replace(/\/+$/, '');
-      return `  ${dim('Your requests:')} ${base || dim('<base-url>')}${dim(firstEndpoint)}`;
-    },
-  })).trim();
+  let domain;
+  if (unattended) {
+    // Nobody to ask, so the guess is the answer, and the run says which
+    // default it took rather than echoing a prompt nobody was shown.
+    domain = (guess?.url || '').trim();
+    update({ sub: { 0: 'done' }, activeSub: 1, message: [
+      domain
+        ? `  Base URL: ${bold(domain)} ${dim(`(found in ${guess.source})`)}`
+        : `  ${dim('No public base URL found in this repo, so none was recorded.')}`,
+      `  ${dim(`Change it any time with npx ${CLI_NAME} update.`)}`,
+    ]});
+  } else {
+    update({ sub: { 0: 'done' }, activeSub: 1, message: [
+      `  ${bold("What's your API's base URL in production?")}`,
+      '',
+      guess
+        ? `  ${dim(`We found this in ${guess.source} - press enter to keep it, or edit it.`)}`
+        : `  ${dim(`So we know ${firstEndpoint} lives at <base-url>${firstEndpoint}.`)}`,
+    ]});
+    // The guess is prefilled into the line editor, not just accepted for them:
+    // backspace / arrows work, so a near-miss is a quick fix rather than a
+    // retype from scratch. The line underneath shows a real request URL built
+    // from whatever is currently typed, so a missing scheme or a stray
+    // trailing path is obvious before they hit enter.
+    domain = (await askWithPreview(`\n  ${cyan('❯')} `, {
+      defaultValue: guess?.url || '',
+      // What they typed stays solid; the example path is dim, since it's the
+      // illustrative half of the line.
+      preview: (value) => {
+        const base = value.trim().replace(/\/+$/, '');
+        return `  ${dim('Your requests:')} ${base || dim('<base-url>')}${dim(firstEndpoint)}`;
+      },
+    })).trim();
+  }
 
   // Replace placeholder domain in the AI-generated OAS file only when we
   // actually generated one (not when we're reusing a user's existing file).
@@ -784,8 +799,10 @@ async function finalizeApi({
   // Pick a test endpoint now, while the OAS is fresh in our hands. Step 3
   // ("Test your setup") just reads `testCurl` off the API entry, skipping a
   // whole AI round-trip when the user is sitting at the prompt.
+  // `skipTestCurl`: only the SDK test step reads it, and a run that installs
+  // no SDK has no such step, so the AI pass that picks it is skipped.
   let testCurl = null;
-  if (finalOasFile) {
+  if (finalOasFile && !skipTestCurl) {
     update({ sub: { 0: 'done' }, activeSub: 1, message: [
       `  Picking a safe ${bold('GET')} endpoint to use as a demo endpoint.`,
     ]});
@@ -856,6 +873,7 @@ async function finalizeApi({
     detectedFramework: framework || null,
     apiRootDir,
     domain,
+    api: { name, rootDir: apiRootDir, oasFile: finalOasFile || null },
   };
 }
 
@@ -1239,7 +1257,31 @@ function shapeFromRemembered(api) {
     detectedFramework: api.framework || null,
     apiRootDir: api.rootDir || '.',
     domain: api.baseUrl || null,
+    api: { name: api.name, rootDir: api.rootDir || '.', oasFile: api.oasFile },
   };
+}
+
+/**
+ * `confirmRememberedOas` with nobody to ask: the API in `apiDir` when one was
+ * named, otherwise the first. Null sends the caller on to the scan, which is
+ * what naming a directory nothing is mapped under should do.
+ */
+function pickRememberedUnattended({ remembered, apiDir, update }) {
+  if (apiDir) {
+    return remembered.find((r) => apiDirKey(r.api.rootDir) === apiDirKey(apiDir)) || null;
+  }
+  const [chosen, ...others] = remembered;
+  if (others.length) update({ message: otherApisLines(others.map((r) => r.api)) });
+  return chosen;
+}
+
+/** Said whenever an unattended run picked one API out of several. */
+function otherApisLines(others) {
+  return [
+    `  ${dim(`Also in this repo, and not set up by this run:`)}`,
+    ...others.map((a) => `    ${dim(`${a.name} (--api ${apiDirKey(a.rootDir)})`)}`),
+    `  ${dim('To set one of those up instead, re-run with the --api shown next to it.')}`,
+  ];
 }
 
 /**
@@ -1337,6 +1379,7 @@ export async function generateOasWithAi({
   preferNative = false,
   oasFile = OAS_FILE,
   setSpinner,
+  onPhase = null,
 }) {
   const existingOasNote = existingOasFile
     ? `An existing OAS file was found at ${existingOasFile}. Use it as a starting point - update it if the code has diverged, but preserve any hand-written descriptions or examples.`
@@ -1402,6 +1445,7 @@ export async function generateOasWithAi({
       setSpinner,
     });
     if (parallel.ok) {
+      onPhase?.('checking');
       const validation = await validateAndFixOas({ oasFullPath, packageDir, setSpinner, reindent: true });
       if (validation.ok) {
         const coverage = await ensurePathCoverage({ apiDir, oasFullPath, packageDir, setSpinner });
@@ -1466,6 +1510,7 @@ export async function generateOasWithAi({
   // the file gets its indentation back here. Only this path passes it - the
   // other callers are validating a spec the user brought, and reformatting
   // one of those would drop a whole-file diff in their working tree.
+  onPhase?.('checking');
   const validation = await validateAndFixOas({ oasFullPath, packageDir, setSpinner, reindent: true });
   if (!validation.ok) {
     return { ok: false, error: validation.error, oasFile, oasFullPath };
@@ -1478,14 +1523,36 @@ export async function generateOasWithAi({
   return { ok: true, oasFile, oasFullPath, coverage };
 }
 
-export default async function generateOas({ packageDir, rootDir, update, setSpinner, aiTool = 'Claude Code' }) {
+/**
+ * Step 1 of `init`, and the whole of `init:oas`.
+ *
+ * `init:oas` passes the options below, because it runs with nobody at the
+ * keyboard (the usual caller is a coding agent) and ends at the spec:
+ *
+ *   unattended   - never ask. Take the default at every question and say
+ *                  which was taken, and treat "this repo has no API" as a
+ *                  failure (a fatal error, so a non-zero exit) rather than a
+ *                  quiet stop.
+ *   apiDir       - which API to set up when the repo has several (`--api`).
+ *   skipTestCurl - don't pick a test endpoint; only the SDK test step uses it.
+ *   onPhase      - told as the work moves on: 'looking', 'found', 'writing',
+ *                  'checking'. Phase names only, never anything from the code.
+ */
+export default async function generateOas({
+  packageDir, rootDir, update, setSpinner, aiTool = 'Claude Code',
+  unattended = false, apiDir = null, skipTestCurl = false, onPhase = null,
+}) {
   // Work out what this step is about BEFORE drawing anything. On a re-run the
   // answer is "you already have a spec", and the generic explainer would be
   // revealed and then immediately overwritten by that - a flash of text that
   // reads like the CLI changing its mind mid-thought.
   const remembered = rememberedApis({ rootDir });
 
-  await startStep({
+  // The step banner belongs to the four-step plan, which an unattended run
+  // does not draw.
+  if (unattended) {
+    if (remembered.length) update({ status: 'active', message: [`  ${rememberedSummary(remembered)}`] });
+  } else await startStep({
     update,
     stepNum: 1,
     title: 'Map your API',
@@ -1505,8 +1572,11 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
   // Re-run path: anything already mapped gets confirmed (or picked, with
   // several) rather than silently reused.
   if (remembered.length) {
-    const chosen = await confirmRememberedOas({ remembered });
+    const chosen = unattended
+      ? pickRememberedUnattended({ remembered, apiDir, update })
+      : await confirmRememberedOas({ remembered });
     if (chosen) {
+      onPhase?.('found', { oasFile: chosen.api.oasFile });
       update({ sub: { 0: 'done', 1: 'done', 2: 'done' }, status: 'done', message: [
         `  ${green('✓')} Using ${bold(chosen.api.name)}: ${bold(chosen.api.oasFile)} ${dim(`(${chosen.endpoints} endpoint${chosen.endpoints === 1 ? '' : 's'})`)}.`,
       ]});
@@ -1540,6 +1610,17 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
         rootDir: packageDir,
         cliName: CLI_NAME,
       });
+      fatalError(headline, details);
+    }
+    // With nobody to ask, the two repos that hold no API stop here, and stop
+    // as failures: the caller is waiting on a spec, and "exit 0, nothing
+    // done" would read to it as success. An empty folder never reaches the
+    // model at all, the same way the agent playbook treats it.
+    if (unattended && (!stack.foundCode || stack.likelyDocs)) {
+      const { headline, details } = stack.likelyDocs
+        ? docsRepoMessage(stack, { rootDir: packageDir, cliName: CLI_NAME })
+        : noCodeMessage({ rootDir: packageDir, cliName: CLI_NAME });
+      debug.log('generate-oas.no-api-repo', { likelyDocs: stack.likelyDocs, foundCode: stack.foundCode });
       fatalError(headline, details);
     }
     // A docs site is a question, not a stop: the person in front of the
@@ -1580,9 +1661,14 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
   // Loop: detect → (optionally cross-reference with .restless/settings.json for
   // already-set-up markers) → pick. If user picks "Other", collect a free-form
   // hint and re-detect with it.
-  let hint = '';
+  // `--api <dir>` doubles as the hint: it is the same "look here" a person
+  // would have typed at the picker.
+  let hint = unattended && apiDir
+    ? `The API to set up is in the directory "${apiDirKey(apiDir)}". Report the API that lives there.`
+    : '';
   let selectedApi;
   let selectedExisting;  // matching settings.apis[] entry if already set up
+  onPhase?.('looking');
   while (!selectedApi) {
     update({
       status: 'active',
@@ -1614,6 +1700,12 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
       );
       return { ...a, existing: match, isSetup };
     });
+
+    if (unattended) {
+      selectedApi = pickApiUnattended({ annotated, apiDir, update, repoKind, repoKindReason, ranOutOfTurns });
+      selectedExisting = selectedApi.existing;
+      break;
+    }
 
     const labels = annotated.map((a) => {
       const count = (a.endpoints?.length || 0) + (a.internalEndpoints?.length || 0);
@@ -1676,10 +1768,16 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
       `  ${green('✓')} ${bold(selectedApi.name)} is already set up (${selectedExisting.oasFile}).`,
       `  ${dim('Delete the entry from .restless/settings.json if you want to regenerate.')}`,
     ]});
+    onPhase?.('found', { oasFile: selectedExisting.oasFile });
     return {
       detectedLanguage: selectedExisting.language || selectedApi.language || null,
       detectedFramework: selectedExisting.framework || selectedApi.framework || null,
       domain: selectedExisting.baseUrl || null,
+      api: {
+        name: selectedExisting.name || selectedApi.name,
+        rootDir: selectedExisting.rootDir || selectedApi.rootDir || '.',
+        oasFile: selectedExisting.oasFile,
+      },
     };
   }
 
@@ -1706,7 +1804,7 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
   const existingOasPath = selectedApi.existingOasFile
     ? path.join(rootDir, selectedApi.existingOasFile)
     : null;
-  const hasExistingOas = existingOasPath && fs.existsSync(existingOasPath);
+  let hasExistingOas = existingOasPath && fs.existsSync(existingOasPath);
   const canGenerateNatively = !!selectedApi.frameworkCanGenerateOas;
 
   const oasFile = OAS_FILE;
@@ -1787,11 +1885,17 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
       combineLines = describeCombined(res);
       oasSource = oasSourceForPick('combined', { paths });
     } else if (picked === 'found') {
+      onPhase?.('found', { oasFile: selectedApi.existingOasFile });
+      onPhase?.('checking');
       const refs = readSpecForUpload(existingOasPath, selectedApi.existingOasFile);
       if (!refs.ok) {
         console.log('');
         console.log(`  ${red('✗')} ${refs.error}`);
         if (refs.detail) console.log(`  ${dim(refs.detail)}`);
+        // With nobody choosing, the picker would hand back this same option
+        // forever. Stop offering the spec that can't be used, so the next
+        // pass falls through to generating one.
+        if (!isInteractive()) hasExistingOas = false;
         continue;
       }
       // Point settings at their file - don't overwrite their work.
@@ -1840,6 +1944,7 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
       '',
     ]});
 
+    onPhase?.('writing', { endpoints: totalEp });
     const gen = await generateOasWithAi({
       rootDir,
       packageDir,
@@ -1852,6 +1957,7 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
       preferNative: preferNativeGeneration,
       oasFile,
       setSpinner,
+      onPhase,
     });
 
     if (!gen.ok) {
@@ -1883,5 +1989,76 @@ export default async function generateOas({ packageDir, rootDir, update, setSpin
     endpoints: selectedApi.endpoints || [],
     replacePlaceholderDomain: finalOasFile === oasFile && !skipReason,
     oasSource,
+    unattended,
+    skipTestCurl,
   });
+}
+
+/**
+ * The API picker with nobody to ask. Ends the run (a fatal error, so a
+ * non-zero exit) when there is nothing to pick: an unattended caller is
+ * waiting on a spec, and the interactive flow's "No hint given. Exiting."
+ * with exit 0 would read to it as success.
+ *
+ * With several APIs it takes `apiDir` when one was named, otherwise the
+ * first, and prints the rest so the caller can re-run for one of those.
+ */
+function pickApiUnattended({ annotated, apiDir, update, repoKind, repoKindReason, ranOutOfTurns }) {
+  if (annotated.length === 0) {
+    const { headline, details } = noApiFatalMessage({ repoKind, repoKindReason, ranOutOfTurns, apiDir });
+    fatalError(headline, details);
+  }
+  if (apiDir) {
+    const wanted = apiDirKey(apiDir);
+    // One API reported for a named directory is the answer even when the
+    // model spelled its root differently (`./api` vs `api/src`).
+    const match = annotated.find((a) => apiDirKey(a.rootDir) === wanted)
+      || (annotated.length === 1 ? annotated[0] : null);
+    if (!match) {
+      fatalError(`No API found in ${wanted}.`, [
+        `Found: ${annotated.map((a) => `${a.name} (--api ${apiDirKey(a.rootDir)})`).join(', ')}`,
+        'Re-run with one of those.',
+      ]);
+    }
+    return match;
+  }
+  const [chosen, ...others] = annotated;
+  if (others.length) {
+    update({ status: 'active', activeSub: 0, message: [
+      `  Found ${bold(String(annotated.length))} APIs in this repo. Setting up ${bold(chosen.name)} ${dim(`(${apiDirKey(chosen.rootDir)})`)}.`,
+      ...otherApisLines(others),
+    ]});
+  }
+  return chosen;
+}
+
+/**
+ * `noApiFoundMessage` as a failure: the same reading of the repo, without the
+ * question, since nobody is there to answer it. Exported for the test.
+ */
+export function noApiFatalMessage({ repoKind, repoKindReason = '', ranOutOfTurns = false, apiDir = null } = {}) {
+  const where = apiDir ? ` in ${apiDirKey(apiDir)}` : ' in this repo';
+  if (ranOutOfTurns) {
+    return {
+      headline: `The scan ran out of turns before it found an API${where}.`,
+      details: ['Re-run with --api <dir> to point it at the directory that holds your server code.'],
+    };
+  }
+  const what = WRONG_REPO_KINDS[repoKind];
+  if (what) {
+    return {
+      headline: `This looks like ${what}, not the server that serves your API.`,
+      details: [
+        ...(repoKindReason ? [repoKindReason] : []),
+        "Run this from the repo that holds your API's server code.",
+      ],
+    };
+  }
+  return {
+    headline: `We couldn't find an API${where}.`,
+    details: [
+      "Run this from the repo that holds your API's server code,",
+      'or re-run with --api <dir> to say which directory it is in.',
+    ],
+  };
 }

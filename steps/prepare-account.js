@@ -82,6 +82,62 @@ export function replaceRestlessKey(envPath, newKey) {
 }
 
 /**
+ * The project and write key for the API in `apiDir`, with `RESTLESS_KEY` on
+ * disk. The promptless core of registration, for callers with nobody to ask
+ * where the key should go (`init:oas`).
+ *
+ * A key already in `.env` is reused only when this machine can prove which
+ * project it belongs to. Re-registering an unproven key mints a project that
+ * ingress will never route the key's uploads to, so an unrecognized key is
+ * replaced with a fresh one instead. Same rule as `npx restless key`.
+ *
+ * Returns `{ apiKey, projectId, setupKey, envFile, createdEnvFile,
+ * reusedKey, replacedStaleKey, claimed }`. Throws when registration fails.
+ */
+export async function provisionProjectKey({ rootDir, apiRootDir, apiDir, agent, source, fetchImpl = fetch }) {
+  const existingEnvFile = findExistingEnvFile(apiDir, rootDir);
+  const existingKey = existingEnvFile ? existingRestlessKey(existingEnvFile) : null;
+  let apiKey = existingKey || generateWriteKey();
+  let replacedStaleKey = false;
+
+  let result = null;
+  if (existingKey) {
+    result = await ensureProject({ rootDir, apiRootDir, apiKey, agent, source, registerUnknown: false, fetchImpl });
+    if (!result) {
+      apiKey = generateWriteKey();
+      replacedStaleKey = true;
+    }
+  }
+  if (!result) result = await ensureProject({ rootDir, apiRootDir, apiKey, agent, source, fetchImpl });
+
+  let envFile = existingEnvFile;
+  let createdEnvFile = false;
+  if (replacedStaleKey) {
+    replaceRestlessKey(existingEnvFile, apiKey);
+  } else if (!existingKey) {
+    const line = `RESTLESS_KEY=${apiKey}`;
+    if (existingEnvFile) {
+      safeAppendFileSync(existingEnvFile, `\n${line}\n`);
+    } else {
+      envFile = path.join(apiDir, '.env');
+      safeWriteFileSync(envFile, `${line}\n`);
+      createdEnvFile = true;
+    }
+  }
+
+  return {
+    apiKey,
+    projectId: result.projectId,
+    setupKey: result.setupKey,
+    envFile,
+    createdEnvFile,
+    reusedKey: !!existingKey && !replacedStaleKey,
+    replacedStaleKey,
+    claimed: !!result.claimed,
+  };
+}
+
+/**
  * Sub 0 of Step 2. Generates the project's write key, registers the
  * project with the metrics/site backend, and writes `RESTLESS_KEY` to
  * `.env`. The OAS upload is deferred to step 4 (Set up account → Upload

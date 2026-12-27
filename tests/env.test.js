@@ -205,3 +205,23 @@ describe('interactivity', () => {
     expect(r.mod.isInteractive()).toBe(false);
   });
 });
+
+describe('runUnattended', () => {
+  let restore;
+  afterEach(() => { if (restore) restore(); restore = null; });
+
+  // `init:oas` never asks anything, so it must not open a prompt just because
+  // a person ran it in a terminal.
+  it('makes a run in a real terminal non-interactive', async () => {
+    const r = await freshEnv({}); restore = r.restore;
+    expect(r.mod.isInteractive()).toBe(true);
+    r.mod.runUnattended();
+    expect(r.mod.isInteractive()).toBe(false);
+  });
+
+  it('wins over RESTLESS_INTERACTIVE=1: there is no prompt it could answer', async () => {
+    const r = await freshEnv({ RESTLESS_INTERACTIVE: '1' }); restore = r.restore;
+    r.mod.runUnattended();
+    expect(r.mod.isInteractive()).toBe(false);
+  });
+});

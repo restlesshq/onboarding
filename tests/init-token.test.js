@@ -1,0 +1,211 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { createWorld, SPEC, TOKEN } from './helpers/onboarding-stub.js';
+
+// Every case starts the real CLI at least once, several of them four times over.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
+// `init <token>` inside a coding agent: the playbook is printed and the run
+// ends, so the token has to wait for `login`, several commands later, to claim
+// the project. The real bin, against a local stand-in for the dashboard.
+describe('init <token> inside a coding agent', () => {
+  let world;
+  beforeEach(async () => {
+    world = await createWorld();
+    world.writeRepo('package.json', { name: 'pets', dependencies: { express: '^4' } });
+    world.writeRepo('.gitignore', '.env\n');
+    world.writeRepo('server.js', "const app = require('express')();\napp.get('/pets', (req, res) => res.json([]));\napp.listen(3000);\n");
+  });
+  afterEach(() => world.close());
+
+  // The agent's own shell: not a TTY, with the agent's marker in the environment.
+  const agent = (args) => world.run(args, { env: { RESTLESS_NONINTERACTIVE: '' } });
+  const storeDir = () => path.join(world.home, '.restless', 'onboarding');
+  const stored = () => (fs.existsSync(storeDir()) ? fs.readdirSync(storeDir()) : []);
+  const statuses = () => world.posts('status').map((p) => p.message);
+
+  it('prints a playbook with no email question and no claim link to wait on', async () => {
+    const res = await agent(['init', TOKEN]);
+
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('# Restless setup - instructions for Codex');
+    expect(res.stdout).toContain('npx restless key --json\n');
+    expect(res.stdout).not.toContain('--email');
+    expect(res.stdout).not.toMatch(/which email/i);
+    expect(res.stdout).toContain('**You are done when it prints `Your API is in Restless`**');
+    // The playbook goes into the agent's context: the token must not.
+    expect(res.stdout + res.stderr).not.toContain(TOKEN);
+    expect(statuses()).toEqual(['Started', 'Your coding agent is setting things up']);
+    expect(world.posts().at(-1).progress).toBe(5);
+  });
+
+  it('keeps the token in the user config dir, mode 0600, and never in the repo or the log', async () => {
+    await agent(['init', TOKEN]);
+
+    expect(stored()).toHaveLength(1);
+    const file = path.join(storeDir(), stored()[0]);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).token).toBe(TOKEN);
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(world.repoText()).not.toContain(TOKEN);
+    expect(world.debugLog()).not.toContain(TOKEN);
+    expect(world.calls.every((c) => !c.url.includes(TOKEN))).toBe(true);
+  });
+
+  it('exits 1 on an expired token instead of handing over a playbook that cannot finish', async () => {
+    world.routes.events = () => ({ status: 404, body: { error: 'unknown_session' } });
+    const res = await agent(['init', TOKEN]);
+
+    expect(res.status).toBe(1);
+    expect(res.stdout).toContain(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+    expect(res.stdout).not.toContain('instructions for');
+    expect(stored()).toEqual([]);
+    expect(world.calls).toHaveLength(1);
+  });
+
+  it('is exactly init when there is no token: the same playbook, and not one request', async () => {
+    const res = await agent(['init']);
+
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('key --json --email <confirmed-email>');
+    expect(res.stdout).toMatch(/which email/i);
+    expect(res.stdout).not.toContain('Your API is in Restless');
+    expect(world.calls).toEqual([]);
+    expect(stored()).toEqual([]);
+  });
+
+  it('lets the latest init decide: one without a token forgets an earlier token', async () => {
+    await agent(['init', TOKEN]);
+    expect(stored()).toHaveLength(1);
+
+    const res = await agent(['init']);
+    expect(res.stdout).toContain('key --json --email <confirmed-email>');
+    expect(stored()).toEqual([]);
+  });
+
+  it('ignores a word that is not a token rather than guessing at it', async () => {
+    const res = await agent(['init', TOKEN.slice(0, 31)]);
+
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('key --json --email <confirmed-email>');
+    expect(world.calls).toEqual([]);
+    expect(stored()).toEqual([]);
+  });
+
+  describe('the commands the playbook has the agent run', () => {
+    beforeEach(async () => {
+      await agent(['init', TOKEN]);
+      world.writeRepo('.restless/openapi.json', SPEC);
+    });
+
+    const register = () => agent(['register', '--oas', '.restless/openapi.json', '--name', 'Pets']);
+
+    it('post progress as they go, and login claims and ends on the done line', async () => {
+      expect((await register()).status).toBe(0);
+      expect((await agent(['key', '--json'])).status).toBe(0);
+      const res = await agent(['login']);
+
+      expect(res.status).toBe(0);
+      // These two lines, exactly, last: the first is what the dashboard's prompt waits for.
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+      expect(res.lines.at(-1)).toBe(`${world.siteUrl}/api/pets`);
+      expect(res.stdout).not.toContain('/init/');
+
+      expect(statuses()).toEqual([
+        'Started',
+        'Your coding agent is setting things up',
+        'OpenAPI file ready (2 endpoints)',
+        'Project registered',
+        'Uploading to Restless',
+        'Connecting to your account',
+      ]);
+      const progress = world.posts().map((p) => p.progress);
+      expect(progress).toEqual([...progress].sort((a, b) => a - b));
+      expect(Math.max(...progress)).toBeLessThan(100);
+
+      // The real setup key, on the first claim, after the spec was staged.
+      const routes = world.calls.map((c) => c.route);
+      expect(world.calls.find((c) => c.route === 'claim').body).toEqual({ token: TOKEN, project_id: 'p1', setup_key: 'sk1' });
+      expect(routes.indexOf('oas')).toBeLessThan(routes.indexOf('claim'));
+      expect(routes).not.toContain('authStart');
+
+      // Spent, so forgotten. And it never reached the repo or a log on the way.
+      expect(stored()).toEqual([]);
+      expect(world.repoText()).not.toContain(TOKEN);
+      expect(world.debugLog()).not.toContain(TOKEN);
+    });
+
+    it('reports the claim as JSON with login --json', async () => {
+      await register();
+      await agent(['key', '--json']);
+      const res = await agent(['login', '--json']);
+
+      expect(JSON.parse(res.stdout)).toMatchObject({
+        ok: true, claimed: true, message: 'Your API is in Restless',
+        url: `${world.siteUrl}/api/pets`, projectSlug: 'pets', projectId: 'p1',
+      });
+    });
+
+    it('posts that a live request arrived when verify passes, and nothing when it fails', async () => {
+      await register();
+      await agent(['key', '--json']);
+      const verify = () => agent(['verify', '--json', '--url', world.siteUrl, '--path', '/pets']);
+
+      // The server answers without the SDK's header: a check the agent will fix and re-run.
+      world.routes.app = () => ({ status: 200, body: {} });
+      const failed = await verify();
+      expect(failed.status).toBe(1);
+      expect(failed.stdout).toContain('"state": "no-sdk"');
+      expect(statuses()).not.toContain('A live request reached Restless');
+
+      world.routes.app = () => ({ status: 200, headers: { 'x-restless-id': 'req_1' }, body: {} });
+      const passed = await verify();
+      expect(JSON.parse(passed.stdout)).toMatchObject({ ok: true, state: 'ok', landed: true });
+      expect(world.posts().at(-1)).toEqual({
+        token: TOKEN, kind: 'status', message: 'A live request reached Restless', progress: 80,
+      });
+    });
+
+    it('falls back to the claim link when the session will not take the project', async () => {
+      world.routes.claim = () => ({ status: 409, body: { error: 'session_used' } });
+      await register();
+      await agent(['key', '--json']);
+      const res = await agent(['login']);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).not.toContain('Your API is in Restless');
+      const start = world.calls.find((c) => c.route === 'authStart');
+      expect(start.body).toMatchObject({ projectId: 'p1', setupKey: 'sk1' });
+      expect(res.stdout).toContain(`${world.siteUrl}/init/${start.body.token}`);
+      expect(start.body.token).not.toBe(TOKEN);
+      // That token is done with: the next login goes straight to the link.
+      expect(stored()).toEqual([]);
+    });
+
+    it('does not spend the token on a project with no spec yet', async () => {
+      fs.rmSync(path.join(world.repo, '.restless', 'openapi.json'));
+      await agent(['key', '--json']);
+      const res = await agent(['login']);
+
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain('No OpenAPI spec is registered for this project yet.');
+      expect(world.calls.map((c) => c.route)).not.toContain('claim');
+      expect(stored()).toHaveLength(1);
+    });
+
+    it('leaves another repo alone: its login still hands out a claim link', async () => {
+      const other = path.join(world.tmp, 'other');
+      fs.mkdirSync(other);
+      fs.cpSync(world.repo, other, { recursive: true });
+      const there = (args) => world.run(args, { cwd: other, env: { RESTLESS_NONINTERACTIVE: '' } });
+      await there(['register', '--oas', '.restless/openapi.json', '--name', 'Pets']);
+      await there(['key', '--json', '--email', 'me@example.com']);
+      const res = await there(['login']);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain(`${world.siteUrl}/init/`);
+      expect(world.calls.map((c) => c.route)).not.toContain('claim');
+      expect(stored()).toHaveLength(1);
+    });
+  });
+});

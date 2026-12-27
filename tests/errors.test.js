@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } 
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { FATAL_EXIT, FatalExit, isFatalExit, fatalError, reportError } from '../lib/errors.js';
+import { FATAL_EXIT, FatalExit, isFatalExit, fatalError, onReportedError, reportError } from '../lib/errors.js';
 
 // Every run now writes a local debug log on exit (uploads only with
 // --debug). fatalError calls debug.flushAndExit, so it writes a file -
@@ -112,5 +112,29 @@ describe('reportError', () => {
 
   it('does NOT throw (only fatalError throws)', () => {
     expect(() => reportError('headline', ['detail'])).not.toThrow();
+  });
+});
+
+describe('onReportedError', () => {
+  let restore;
+  beforeEach(() => { restore = patchExit(); });
+  afterEach(() => { restore(); });
+
+  // How a failure anywhere in setup reaches the dashboard's onboarding page.
+  it('tells listeners about every reported and fatal error', () => {
+    const seen = [];
+    onReportedError((e) => seen.push(e));
+    reportError('The upload was refused', ['HTTP 413']);
+    expect(() => fatalError('No API here')).toThrowError(FatalExit);
+    expect(seen).toEqual([
+      { headline: 'The upload was refused', details: ['HTTP 413'] },
+      { headline: 'No API here', details: [] },
+    ]);
+  });
+
+  it('still reports the error when a listener throws', () => {
+    onReportedError(() => { throw new Error('listener broke'); });
+    expect(() => reportError('headline')).not.toThrow();
+    expect(() => fatalError('headline')).toThrowError(FatalExit);
   });
 });

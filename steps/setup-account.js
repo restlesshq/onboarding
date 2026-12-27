@@ -8,6 +8,7 @@ import { SITE_URL, CLI_NAME } from '../lib/config.js';
 import { isInteractive } from '../lib/env.js';
 import { hashWriteKey, stageForClaim } from '../lib/project-init.js';
 import { claimWithSession } from '../lib/context-auth.js';
+import { claimThroughSession } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
 
 function openBrowser(url) {
@@ -96,7 +97,9 @@ function pickApiEntry(settings, apiRootDir) {
 /** Who has the project now and what to do next: the end of both claim paths. */
 function claimedLines({ email, slug }) {
   return [
-    `  ${green('✓')} Logged in as ${bold(email)}.`,
+    // A claim through the dashboard's onboarding session names no email: the
+    // account is whoever was signed in there.
+    ...(email ? [`  ${green('✓')} Logged in as ${bold(email)}.`] : []),
     `  ${green('✓')} Project claimed: ${cyan(`${SITE_URL}/api/${slug}`)}`,
     '',
     '',
@@ -120,6 +123,9 @@ export default async function setupAccount({
   setupKey,
   sessionToken = null,
   claimWaitMs = CLAIM_WAIT_MS,
+  // The dashboard's onboarding session, when setup was started with
+  // `init <token>`. The claim goes through it instead of a sign-in.
+  onboarding = null,
 }) {
   // ── Sub 0: Upload OpenAPI specs ─────────────────────────────────
   // Stage everything the server needs BEFORE the user logs in, so the
@@ -140,6 +146,7 @@ export default async function setupAccount({
     : [dim('  No local OpenAPI spec found to upload.')],
   });
 
+  onboarding?.status('Uploading to Restless', 90);
   setSpinner?.('Uploading OpenAPI spec');
   let artifacts;
   try {
@@ -175,7 +182,7 @@ export default async function setupAccount({
   // to `?error=already_claimed`, the SetupToken was never marked done,
   // and the poll waited forever. So stop here instead, and say what
   // actually happened.
-  if (artifacts.oas === 'claimed') {
+  const alreadyClaimed = () => {
     update({ status: 'done', sub: { 0: 'done', 1: 'done' }, message: [
       `  ${green('✓')} ${bold('This project is already claimed')} - your account has it.`,
       '',
@@ -187,8 +194,11 @@ export default async function setupAccount({
       `  ${dim('Everything else in this run (SDK, key, wiring) is applied and ready.')}`,
     ]});
     debug.log('setup-account.already-claimed', { projectId, hasLocalOas });
+    // Nothing for the onboarding page to wait on: this token claimed nothing.
+    onboarding?.markHandedOff({ silent: true });
     return { apiKey };
-  }
+  };
+  if (artifacts.oas === 'claimed') return alreadyClaimed();
 
   if (artifacts.settings === 'failed') {
     update({ message: [`  ${dim('!')} ${artifacts.settingsError || 'Settings upload skipped.'}`] });
@@ -215,10 +225,34 @@ export default async function setupAccount({
   // claim goes to that account directly, with no second browser trip. Any
   // failure (expired session, server trouble) falls through to the claim link
   // below, which is what every run did before sign-in moved up front.
+  //
+  // Started from the dashboard (`init <token>`), the claim goes through that
+  // onboarding session instead, into the account signed in there. A session
+  // that can't take it (expired, or spent on another project) falls through
+  // to the claim link as well. The cached sign-in is deliberately not tried
+  // in between: it may be a different account from the dashboard's.
   setSpinner?.('Claiming your project');
-  const direct = await claimWithSession({ projectId, setupKey, token: sessionToken });
+  let direct;
+  if (onboarding) {
+    onboarding.status('Connecting to your account', 97);
+    const claim = await claimThroughSession({
+      session: onboarding, rootDir, apiRootDir, projectId, setupKey,
+      writeKeyHash: apiKey ? hashWriteKey(apiKey) : null,
+    });
+    if (claim.outcome === 'already-claimed') {
+      setSpinner?.('');
+      return alreadyClaimed();
+    }
+    // A renewed key is the live one: the claim link below must use it.
+    if (claim.setupKey) setupKey = claim.setupKey;
+    direct = claim.outcome === 'claimed'
+      ? { ok: true, email: '', slug: claim.slug }
+      : { ok: false, reason: claim.reason };
+  } else {
+    direct = await claimWithSession({ projectId, setupKey, token: sessionToken });
+  }
   setSpinner?.('');
-  debug.log('setup-account.direct-claim', { ok: direct.ok, reason: direct.reason });
+  debug.log('setup-account.direct-claim', { ok: direct.ok, reason: direct.reason, onboarding: !!onboarding });
   if (direct.ok) {
     update({ sub: { 0: 'done', 1: 'done' }, status: 'done', message: [
       ...celebrationBanner(`🎉  ${bold('Setup complete')}: your API is on Restless`),

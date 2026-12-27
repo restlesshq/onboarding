@@ -1,0 +1,458 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {
+  activityFromSpinner, claimThroughSession, clearSessionToken, createSession, DONE_LINE, endpointFraction,
+  findSessionToken, loadSessionToken, positionals, publicReason, safeLine, saveSessionToken, secretsFromArgv,
+  sessionTokenFromArgv,
+} from '../lib/onboarding-session.js';
+
+const TOKEN = '0123456789abcdef0123456789abcdef';
+const argv = (...words) => ['node', 'restless', ...words];
+
+/** A fetch that records each post and answers from `answer(url, body)`. */
+function fakeServer(answer = () => ({ status: 204 })) {
+  const calls = [];
+  const fetchImpl = vi.fn(async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url: String(url), body });
+    const { status, json } = await answer(String(url), body);
+    return new Response(status === 204 ? null : JSON.stringify(json ?? {}), { status });
+  });
+  return { calls, fetchImpl, events: () => calls.filter((c) => c.url.endsWith('/events')).map((c) => c.body) };
+}
+
+describe('the done line', () => {
+  // The dashboard's prompt tells coding agents this exact line means done.
+  it('is the one the app waits for', () => {
+    expect(DONE_LINE).toBe('Your API is in Restless');
+  });
+});
+
+describe('finding the token', () => {
+  it('finds it anywhere after the command, never as a flag or a flag value', () => {
+    expect(findSessionToken([TOKEN])).toBe(TOKEN);
+    expect(findSessionToken(['--json', TOKEN])).toBe(TOKEN);
+    expect(findSessionToken([TOKEN, '--api', 'services/billing'])).toBe(TOKEN);
+    // A directory that happens to be 32 hex characters is --api's value, not the token.
+    expect(findSessionToken(['--api', TOKEN])).toBeNull();
+    expect(findSessionToken([])).toBeNull();
+  });
+
+  it('accepts only 32 lowercase hex characters', () => {
+    expect(findSessionToken([TOKEN.slice(1)])).toBeNull();
+    expect(findSessionToken([`${TOKEN}0`])).toBeNull();
+    expect(findSessionToken([TOKEN.toUpperCase()])).toBeNull();
+    expect(findSessionToken(['g'.repeat(32)])).toBeNull();
+  });
+
+  it('skips the value of a flag that takes one', () => {
+    expect(positionals(['--api', 'svc', 'a', '--json', 'b', '--agent', 'codex'])).toEqual(['a', 'b']);
+  });
+
+  it('reads it for init:oas, init oas, and bare init under any alias', () => {
+    expect(sessionTokenFromArgv(argv('init:oas', TOKEN))).toBe(TOKEN);
+    expect(sessionTokenFromArgv(argv('init', 'oas', '--json', TOKEN))).toBe(TOKEN);
+    expect(sessionTokenFromArgv(argv('init', TOKEN))).toBe(TOKEN);
+    expect(sessionTokenFromArgv(argv('setup', '--agent', 'codex', TOKEN))).toBe(TOKEN);
+  });
+
+  it('reads none where a token means nothing, so those commands are untouched', () => {
+    expect(sessionTokenFromArgv(argv('init'))).toBeNull();
+    expect(sessionTokenFromArgv(argv('init', '--yes'))).toBeNull();
+    expect(sessionTokenFromArgv(argv('init', 'not-a-token'))).toBeNull();
+    expect(sessionTokenFromArgv(argv('init:events', TOKEN))).toBeNull();
+    expect(sessionTokenFromArgv(argv('login', TOKEN))).toBeNull();
+    expect(sessionTokenFromArgv(argv('update', TOKEN))).toBeNull();
+  });
+
+  it('treats every positional of init:oas as secret, so a mistyped token is scrubbed too', () => {
+    const cut = TOKEN.slice(0, 30);
+    expect(secretsFromArgv(argv('init:oas', cut, '--api', 'svc'))).toEqual([cut]);
+    expect(secretsFromArgv(argv('init', TOKEN))).toEqual([TOKEN]);
+    expect(secretsFromArgv(argv('init', '--yes'))).toEqual([]);
+    expect(secretsFromArgv(argv('verify'))).toEqual([]);
+  });
+});
+
+describe('what a progress post may say', () => {
+  it('keeps the phase and drops the detail, which is where tool calls live', () => {
+    expect(activityFromSpinner('Reading files')).toBe('Reading files');
+    expect(activityFromSpinner({ phase: 'Reading files', detail: 'Read /Users/me/app/src/secrets.js' })).toBe('Reading files');
+    expect(activityFromSpinner({ phase: 'Running checks', detail: 'Bash curl -H "Authorization: Bearer abc" x' })).toBe('Running checks');
+    expect(activityFromSpinner({ phase: 'Searching', detail: 'Grep "STRIPE_SECRET"' })).toBe('Searching');
+  });
+
+  it('keeps a detail that is only a count', () => {
+    expect(activityFromSpinner({ phase: 'Writing your spec', detail: '12 of 40 endpoints' })).toBe('Writing your spec: 12 of 40 endpoints');
+    expect(activityFromSpinner({ phase: 'Checking', detail: '3 routes not yet in the spec' })).toBe('Checking: 3 routes not yet in the spec');
+    expect(activityFromSpinner({ phase: 'Checking', detail: '3 of 40 endpoints; rm -rf /' })).toBe('Checking');
+  });
+
+  it('replaces a phase that is not a few plain words', () => {
+    expect(activityFromSpinner({ phase: 'Reading /Users/me/app/server.js' })).toBe('Working');
+    expect(activityFromSpinner({ phase: 'npm run build && cat .env' })).toBe('Working');
+    expect(activityFromSpinner({ phase: '', detail: 'Read x.js' })).toBe('Working');
+  });
+
+  it('is null for a cleared spinner', () => {
+    expect(activityFromSpinner(null)).toBeNull();
+    expect(activityFromSpinner('')).toBeNull();
+    expect(activityFromSpinner({})).toBeNull();
+  });
+
+  it('reads N of M endpoints as a fraction', () => {
+    expect(endpointFraction({ phase: 'Writing', detail: '10 of 40 endpoints' })).toBe(0.25);
+    expect(endpointFraction({ phase: 'Writing', detail: '50 of 40 endpoints' })).toBe(1);
+    expect(endpointFraction({ phase: 'Writing', detail: '0 of 0 endpoints' })).toBeNull();
+    expect(endpointFraction({ phase: 'Writing', detail: 'Read a.js' })).toBeNull();
+    expect(endpointFraction('Writing')).toBeNull();
+  });
+
+  it('scrubs the token, keys, absolute paths and control characters from any line', () => {
+    expect(safeLine(`token ${TOKEN} here`, { token: TOKEN })).toBe('token [token] here');
+    expect(safeLine('key rstlss_0123456789abcdef in use')).toBe('key [key] in use');
+    expect(safeLine('No code found under /Users/me/app')).toBe('No code found under [path]');
+    expect(safeLine('wrote ~/work/app/openapi.json')).toBe('wrote [path]');
+    expect(safeLine('wrote C:\\Users\\me\\app\\openapi.json')).toBe('wrote [path]');
+    expect(safeLine('\x1b[31mred\x1b[0m\nline\ttwo\u0007')).toBe('red line two');
+  });
+
+  it('leaves the repo-relative spec path and a URL alone', () => {
+    expect(safeLine('Found .restless/openapi.json')).toBe('Found .restless/openapi.json');
+    expect(safeLine('Found docs/api/openapi.yaml')).toBe('Found docs/api/openapi.yaml');
+    expect(safeLine('See https://restless.example/onboarding')).toBe('See https://restless.example/onboarding');
+  });
+
+  it('cuts a message at 500 characters', () => {
+    expect(safeLine('a'.repeat(900))).toHaveLength(500);
+  });
+
+  it('never shows the page an uncaught error or a local folder', () => {
+    expect(publicReason('Unexpected error: ENOENT /Users/me/app/x')).toBe('Setup hit an unexpected error');
+    expect(publicReason('No code found under /Users/me/app.')).toBe('No code found in this folder');
+    expect(publicReason("Couldn't find Claude Code or Codex.")).toBe("Couldn't find Claude Code or Codex.");
+  });
+});
+
+describe('posting progress', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('checks the token with the first post, in the body and never the URL', async () => {
+    const server = fakeServer();
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    expect(await session.check()).toEqual({ ok: true, status: 204, expired: false });
+    expect(server.calls).toHaveLength(1);
+    expect(server.calls[0].url).toMatch(/\/api\/onboarding\/session\/events$/);
+    expect(server.calls[0].url).not.toContain(TOKEN);
+    expect(server.calls[0].body).toEqual({ token: TOKEN, kind: 'status', message: 'Started', progress: 1 });
+  });
+
+  it('calls an unknown token expired and posts nothing after it', async () => {
+    const server = fakeServer(() => ({ status: 404, json: { error: 'unknown_session' } }));
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    expect((await session.check()).expired).toBe(true);
+    expect(session.dead).toBe(true);
+    session.status('Looking for an OpenAPI file', 10);
+    session.error('nope');
+    await session.flush();
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it('does not read an outage or a rate limit as an expired token', async () => {
+    for (const status of [429, 500, 400]) {
+      const server = fakeServer(() => ({ status, json: { error: 'x' } }));
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+      expect((await session.check()).expired).toBe(false);
+      expect(session.dead).toBe(false);
+    }
+    const down = createSession({ token: TOKEN, fetchImpl: async () => { throw new Error('ECONNREFUSED'); } });
+    expect(await down.check()).toEqual({ ok: false, status: 0, expired: false });
+  });
+
+  it('keeps posting after 429 session_full: only a 404 stops it', async () => {
+    let n = 0;
+    const server = fakeServer(() => (++n === 2 ? { status: 429, json: { error: 'session_full' } } : { status: 204 }));
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    session.status('one', 10);
+    session.status('two', 20);
+    session.status('three', 30);
+    await session.flush();
+    expect(server.events().map((e) => e.message)).toEqual(['one', 'two', 'three']);
+    expect(session.dead).toBe(false);
+  });
+
+  it('delivers statuses one at a time, in the order they were made', async () => {
+    let inFlight = 0;
+    let overlapped = false;
+    const server = fakeServer(async (_url, body) => {
+      if (++inFlight > 1) overlapped = true;
+      // The first is the slowest: racing requests would arrive reversed.
+      await new Promise((r) => setTimeout(r, body.message === 'one' ? 30 : 1));
+      inFlight--;
+      return { status: 204 };
+    });
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    session.status('one', 10);
+    session.status('two', 20);
+    session.status('three', 30);
+    await session.flush();
+    expect(server.events().map((e) => e.message)).toEqual(['one', 'two', 'three']);
+    expect(overlapped).toBe(false);
+  });
+
+  it('only ever raises progress, and never sends 100', async () => {
+    const server = fakeServer();
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    session.status('a', 40);
+    session.status('b', 10);
+    session.status('c', 100);
+    session.status('d');
+    await session.flush();
+    expect(server.events().map((e) => e.progress)).toEqual([40, 40, 99, 99]);
+    expect(session.raise(250)).toBe(99);
+    expect(session.raise(Number.NaN)).toBe(99);
+  });
+
+  it('posts the latest activity on the heartbeat, changed or not', async () => {
+    vi.useFakeTimers();
+    const server = fakeServer();
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 3000 });
+    const inner = vi.fn();
+    const setSpinner = session.spinner(inner, () => 30);
+
+    session.startHeartbeat();
+    setSpinner({ phase: 'Reading files', detail: 'Read /Users/me/app/a.js' });
+    setSpinner({ phase: 'Reading files', detail: 'Read /Users/me/app/b.js' });
+    setSpinner({ phase: 'Writing your spec', detail: '2 of 8 endpoints' });
+    // Nothing is sent per spinner update: the wrapped spinner still runs.
+    expect(server.calls).toHaveLength(0);
+    expect(inner).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(server.events()).toEqual([
+      { token: TOKEN, kind: 'activity', message: 'Writing your spec: 2 of 8 endpoints', progress: 30 },
+      { token: TOKEN, kind: 'activity', message: 'Writing your spec: 2 of 8 endpoints', progress: 30 },
+    ]);
+
+    session.stop();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(server.calls).toHaveLength(2);
+  });
+
+  it('beats with the current phase once a status has replaced the last tool call', async () => {
+    vi.useFakeTimers();
+    const server = fakeServer();
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 3000 });
+
+    session.startHeartbeat();
+    session.spinner(null)('Reading files');
+    session.status('Checking the file', 85);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(server.events().map((e) => `${e.kind}:${e.message}`)).toEqual([
+      'status:Checking the file', 'activity:Checking the file',
+    ]);
+    session.stop();
+  });
+
+  it('sends one error, then nothing', async () => {
+    const server = fakeServer();
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    session.error('The upload was refused');
+    session.error('and again');
+    await session.flush();
+    expect(server.events()).toEqual([{ token: TOKEN, kind: 'error', message: 'The upload was refused' }]);
+    expect(session.settled).toBe('failed');
+  });
+
+  it('never throws or rejects into the run when the server is unreachable', async () => {
+    const session = createSession({ token: TOKEN, fetchImpl: async () => { throw new Error('ECONNRESET'); } });
+    session.status('one', 10);
+    session.activity('two');
+    session.error('three');
+    await expect(session.flush()).resolves.toBeUndefined();
+  });
+
+  it('gives up waiting on a hung post rather than holding the exit', async () => {
+    const session = createSession({ token: TOKEN, fetchImpl: () => new Promise(() => {}) });
+    session.status('one', 10);
+    const started = Date.now();
+    await session.flush(40);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('claiming', () => {
+  const sleep = vi.fn(async () => {});
+  beforeEach(() => sleep.mockClear());
+
+  it('sends the token, project and setup key, and returns the slug', async () => {
+    const server = fakeServer(() => ({ status: 200, json: { claimed: true, project_slug: 'pets' } }));
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, sleep });
+
+    expect(await session.claim({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: true, slug: 'pets' });
+    expect(server.calls[0].url).toMatch(/\/api\/onboarding\/session\/claim$/);
+    expect(server.calls[0].url).not.toContain(TOKEN);
+    expect(server.calls[0].body).toEqual({ token: TOKEN, project_id: 'p1', setup_key: 'sk1' });
+  });
+
+  it('retries a 502 and a lost connection, and not a refusal', async () => {
+    let n = 0;
+    const flaky = fakeServer(() => (++n < 3 ? { status: 502, json: { error: 'failed' } } : { status: 200, json: { claimed: true, project_slug: 'pets' } }));
+    const session = createSession({ token: TOKEN, fetchImpl: flaky.fetchImpl, sleep });
+    expect(await session.claim({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: true, slug: 'pets' });
+    expect(flaky.calls).toHaveLength(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+
+    const refused = fakeServer(() => ({ status: 409, json: { error: 'session_used' } }));
+    const other = createSession({ token: TOKEN, fetchImpl: refused.fetchImpl, sleep });
+    expect(await other.claim({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: false, status: 409, reason: 'session_used' });
+    expect(refused.calls).toHaveLength(1);
+  });
+
+  it('gives up after three failed attempts', async () => {
+    const server = fakeServer(() => ({ status: 502, json: { error: 'failed' } }));
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, sleep });
+    expect(await session.claim({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: false, status: 502, reason: 'failed' });
+    expect(server.calls).toHaveLength(3);
+  });
+
+  describe('claimThroughSession', () => {
+    const through = (server, extra = {}) => {
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, sleep });
+      return claimThroughSession({ session, rootDir: '/nowhere', projectId: 'p1', setupKey: 'sk1', ...extra })
+        .then((result) => ({ result, session }));
+    };
+
+    it('claims, and settles the session so nothing more is posted', async () => {
+      const server = fakeServer(() => ({ status: 200, json: { claimed: true, project_slug: 'pets' } }));
+      const { result, session } = await through(server);
+      expect(result).toEqual({ outcome: 'claimed', slug: 'pets', setupKey: 'sk1' });
+      expect(session.settled).toBe('claimed');
+    });
+
+    it.each([
+      [404, 'unknown_session'],
+      [409, 'session_used'],
+    ])('falls back on %i %s and goes quiet: that page is not this run\'s', async (status, error) => {
+      const server = fakeServer(() => ({ status, json: { error } }));
+      const { result, session } = await through(server);
+      expect(result).toEqual({ outcome: 'fallback', reason: error, status, setupKey: 'sk1' });
+      expect(session.dead).toBe(true);
+      session.status('more');
+      await session.flush();
+      expect(server.events()).toEqual([]);
+    });
+
+    it('says the project has an owner on 409 already_claimed', async () => {
+      const server = fakeServer(() => ({ status: 409, json: { error: 'already_claimed' } }));
+      expect((await through(server)).result).toEqual({ outcome: 'already-claimed' });
+    });
+
+    it('falls back when the claim keeps failing, and tells the page where to look', async () => {
+      const server = fakeServer((url) => (url.endsWith('/claim') ? { status: 502, json: { error: 'failed' } } : { status: 204 }));
+      const { result, session } = await through(server);
+      expect(result).toMatchObject({ outcome: 'fallback', reason: 'failed', status: 502 });
+      await session.flush();
+      expect(server.events().map((e) => e.message)).toEqual(['Open the link in your terminal to finish connecting']);
+      expect(session.settled).toBe('handed-off');
+    });
+
+    it('waits for the progress already posted before it claims', async () => {
+      const server = fakeServer(async (url) => {
+        if (url.endsWith('/claim')) return { status: 200, json: { claimed: true, project_slug: 'pets' } };
+        await new Promise((r) => setTimeout(r, 20));
+        return { status: 204 };
+      });
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, sleep });
+      session.status('Uploading to Restless', 92);
+      session.status('Connecting to your account', 97);
+      await claimThroughSession({ session, rootDir: '/nowhere', projectId: 'p1', setupKey: 'sk1' });
+      expect(server.calls.map((c) => c.url.split('/').pop())).toEqual(['events', 'events', 'claim']);
+    });
+  });
+});
+
+describe('keeping the token between an agent\'s commands', () => {
+  let tmp;
+  let repo;
+  const saved = process.env.RESTLESS_CONFIG_DIR;
+
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-token-')));
+    repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo);
+    process.env.RESTLESS_CONFIG_DIR = path.join(tmp, 'config');
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.RESTLESS_CONFIG_DIR;
+    else process.env.RESTLESS_CONFIG_DIR = saved;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const storeDir = () => path.join(tmp, 'config', 'onboarding');
+
+  it('stores it in the user config dir, never in the repo', () => {
+    expect(saveSessionToken(repo, TOKEN)).toBe(true);
+    expect(loadSessionToken(repo)).toBe(TOKEN);
+    expect(fs.readdirSync(repo)).toEqual([]);
+    const files = fs.readdirSync(storeDir());
+    expect(files).toHaveLength(1);
+    // Keyed by a hash: the file name gives away neither the token nor the repo's path.
+    expect(files[0]).toMatch(/^[a-f0-9]{32}\.json$/);
+    expect(files[0]).not.toContain(TOKEN);
+  });
+
+  it.skipIf(process.platform === 'win32')('is readable by the user only', () => {
+    saveSessionToken(repo, TOKEN);
+    const file = path.join(storeDir(), fs.readdirSync(storeDir())[0]);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(storeDir()).mode & 0o777).toBe(0o700);
+
+    // A second run over a file someone loosened tightens it again.
+    fs.chmodSync(file, 0o644);
+    saveSessionToken(repo, TOKEN);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('is keyed by repo: another repo has no token', () => {
+    const other = path.join(tmp, 'other');
+    fs.mkdirSync(other);
+    saveSessionToken(repo, TOKEN);
+    expect(loadSessionToken(other)).toBeNull();
+    expect(loadSessionToken(path.join(repo, '.'))).toBe(TOKEN);
+  });
+
+  it('forgets one older than the server will accept', () => {
+    saveSessionToken(repo, TOKEN);
+    const sixHours = 6 * 60 * 60 * 1000;
+    expect(loadSessionToken(repo, Date.now() + sixHours - 60_000)).toBe(TOKEN);
+    expect(loadSessionToken(repo, Date.now() + sixHours + 60_000)).toBeNull();
+    expect(fs.readdirSync(storeDir())).toEqual([]);
+  });
+
+  it('refuses anything that is not a token, and survives a damaged file', () => {
+    expect(saveSessionToken(repo, 'not-a-token')).toBe(false);
+    expect(fs.existsSync(storeDir())).toBe(false);
+
+    saveSessionToken(repo, TOKEN);
+    const file = path.join(storeDir(), fs.readdirSync(storeDir())[0]);
+    fs.writeFileSync(file, '{ not json');
+    expect(loadSessionToken(repo)).toBeNull();
+  });
+
+  it('clears it', () => {
+    saveSessionToken(repo, TOKEN);
+    clearSessionToken(repo);
+    expect(loadSessionToken(repo)).toBeNull();
+    clearSessionToken(repo);
+  });
+});

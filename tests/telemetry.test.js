@@ -11,6 +11,9 @@ import path from 'path';
  *
  * `RESTLESS_CONFIG_DIR` keeps all of this out of the real `~/.restless`.
  */
+// An onboarding token: `init:oas <token>` and `init <token>`.
+const TOKEN = '0123456789abcdef0123456789abcdef';
+
 async function fresh(env = {}, { argv = ['node', 'restless', 'init'] } = {}) {
   vi.resetModules();
   const saved = { ...process.env };
@@ -131,12 +134,25 @@ describe('the payload carries only allowlisted values', () => {
     const cases = [
       [['init:cli'], 'init-cli'], [['setup:cli'], 'init-cli'],
       [['init:events'], 'init-events'], [['init', 'events'], 'init-events'],
+      [['init:oas', TOKEN], 'init-oas'], [['init', 'oas', '--json', TOKEN], 'init-oas'],
+      [['setup:oas', TOKEN], 'init-oas'], [['init', TOKEN], 'init'],
       [['init:/Users/me/secret'], 'unknown'],
     ];
     for (const [words, expected] of cases) {
       const t = await fresh({ RESTLESS_TELEMETRY_FORCE: '1' }, { argv: ['node', 'restless', ...words] });
       t.telemetry.init({ argv: process.argv });
       expect(t.telemetry.buildPayload({}).command).toBe(expected);
+      t.restore();
+    }
+  });
+
+  it('never sends an onboarding token, or anything else positional', async () => {
+    for (const words of [['init:oas', TOKEN, '--json', '--api', 'services/billing'], ['init', TOKEN]]) {
+      const t = await fresh({ RESTLESS_TELEMETRY_FORCE: '1' }, { argv: ['node', 'restless', ...words] });
+      t.telemetry.init({ argv: process.argv });
+      const payload = JSON.stringify(t.telemetry.buildPayload({}));
+      expect(payload).not.toContain(TOKEN);
+      expect(payload).not.toContain('services/billing');
       t.restore();
     }
   });

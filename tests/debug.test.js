@@ -451,3 +451,54 @@ describe('signals', () => {
     expect(exit).toHaveBeenCalledWith(143);
   });
 });
+
+describe('secrets with no recognizable shape', () => {
+  // An onboarding token is 32 bare hex characters: no prefix a pattern could
+  // key on without also eating request ids and hashes.
+  const TOKEN = '0123456789abcdef0123456789abcdef';
+  const written = () => fs.readFileSync(path.join(tmpDir, jsonFiles()[0]), 'utf8');
+
+  it('scrubs a secret from argv, which the log stores', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init:oas', TOKEN, '--json'], secrets: [TOKEN] });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).not.toContain(TOKEN);
+    expect(JSON.parse(written()).meta.argv).toEqual(['init:oas', '[REDACTED]', '--json']);
+  });
+
+  it('scrubs it from every entry, wherever it turns up', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init', TOKEN], secrets: [TOKEN] });
+    debug.log('ai.text', { text: `the user ran npx restless init ${TOKEN}` });
+    debug.log('nested', { a: { b: [`x${TOKEN}y`] } });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).not.toContain(TOKEN);
+    expect(written()).toContain('x[REDACTED]y');
+  });
+
+  it('scrubs a secret learned mid-run from what was already recorded', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'login'] });
+    debug.log('early', { text: `before ${TOKEN}` });
+    debug.addSecret(TOKEN);
+    debug.log('late', { text: `after ${TOKEN}` });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).not.toContain(TOKEN);
+  });
+
+  it('refuses a value too short to scrub safely, and leaves other hex alone', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init'] });
+    debug.addSecret('abc');
+    debug.addSecret(TOKEN);
+    const other = 'fedcba9876543210fedcba9876543210';
+    debug.log('request', { id: other, text: 'abc and abcdef' });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).toContain(other);
+    expect(written()).toContain('abc and abcdef');
+  });
+});

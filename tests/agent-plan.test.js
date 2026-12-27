@@ -238,3 +238,48 @@ describe('buildAgentPlan', () => {
     expect(plan).not.toContain('--agent');
   });
 });
+
+// `init <token>`: started from the dashboard, whose user is already signed in.
+describe('buildAgentPlan for an onboarding session', () => {
+  let dir;
+  beforeEach(() => { dir = tmp(); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const plan = (extra = {}) => buildAgentPlan({ rootDir: dir, cli: 'restless', agent: 'Claude Code', agentSlug: 'claude', ...extra });
+
+  it('is unchanged without one', () => {
+    expect(plan({ onboarding: false })).toBe(plan());
+    expect(plan()).toContain('key --json --email <confirmed-email>');
+    expect(plan()).not.toContain('Your API is in Restless');
+  });
+
+  it('drops the email question, and renumbers the steps it was first of', () => {
+    const text = plan({ onboarding: true });
+    expect(text).not.toMatch(/email they'll sign in/);
+    expect(text).not.toContain('--email');
+    expect(text).toContain('npx restless key --json\n');
+    const stepTwo = text.slice(text.indexOf('## Step 2'), text.indexOf('## Step 3'));
+    expect(stepTwo).toMatch(/^1\. Get the project's key\./m);
+    expect(stepTwo).toMatch(/^2\. Install the SDK/m);
+    expect(stepTwo).not.toMatch(/^5\. /m);
+  });
+
+  it('ends on the done line instead of a claim link to hand over', () => {
+    const text = plan({ onboarding: true });
+    expect(text).toContain("## Step 4 - connect the project to the user's account");
+    expect(text).toContain('**You are done when it prints `Your API is in Restless`**');
+    // Still there, as what to do if the session expired on the way.
+    expect(text).toContain('If it prints a claim link instead');
+    expect(text).not.toContain('hand them a claim link');
+  });
+
+  it('never carries the token: the playbook lands in the agent\'s context', () => {
+    expect(plan({ onboarding: true })).not.toMatch(/\b[a-f0-9]{32}\b/);
+  });
+
+  it('still asks an unnamed agent to name itself on the key command', () => {
+    const text = buildAgentPlan({ rootDir: dir, cli: 'restless', agent: 'your agent', onboarding: true });
+    expect(text).toContain('--agent <your-name>');
+    expect(text).not.toContain('--email');
+  });
+});

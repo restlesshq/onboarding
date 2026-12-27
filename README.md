@@ -95,7 +95,7 @@ that shouldn't be improvised:
 | `npx restless key [--email <e>]` | Registers the project and writes `RESTLESS_KEY` to `.env` |
 | `npx restless register --oas <file>` | Records a spec in `.restless/settings.json` (rejects localhost servers) |
 | `npx restless verify --url <url>` | Sends one request, confirms the SDK saw it, the log landed, and no owner-id placeholder remains |
-| `npx restless login` | Prints the URL you open to claim the project |
+| `npx restless login` | Prints the URL you open to claim the project (or claims it for you, after `init <token>`) |
 
 Re-running is safe: an unchanged key keeps its existing project rather than
 registering a new one - even when `.restless/` is gone, `npx restless key` re-adopts
@@ -310,6 +310,85 @@ CLI that already has the command changes nothing.
 Under a coding agent it doesn't spawn a second AI: it prints the steps, filled
 in for your project, for the agent you're using to do in the open.
 
+# Starting from your dashboard
+
+Signed in to Restless already? The onboarding page in your dashboard gives you a
+command with a token in it. Run it in your API's repo and the project lands
+straight in your account: no sign-in in the terminal, no email to confirm, no
+claim link. The page shows the run's progress while it works.
+
+There are two commands, and the page shows whichever one you picked:
+
+```
+npx restless init:oas <token>
+```
+
+**Your OpenAPI file, and nothing else.** It uses the spec already in the repo, or
+writes `.restless/openapi.json` from your code, then uploads it. No SDK is
+installed and nothing is tested. (`npx restless init oas <token>`, with a space,
+runs the same command.)
+
+```
+npx restless init <token>
+```
+
+**The full setup**, the same as `npx restless init`, minus the sign-in and the
+claim link.
+
+Either way, you are done when the command prints this, followed by your
+project's URL:
+
+```
+Your API is in Restless
+```
+
+The token is single use and short lived: it expires an hour after the page
+shows it if nothing has run, and it claims exactly one project. If it has
+expired, the command says so and stops before doing any work, and the page
+gives you a new one. The CLI keeps it out of your repo, out of its debug log,
+and out of telemetry.
+
+## `init:oas`
+
+Built to be run by a coding agent, or by you, without anyone answering
+questions:
+
+ - **It never asks.** Where `init` would ask, it takes the default and says
+   which. The base URL is the one found in your repo (deploy config, env
+   templates, the README); change it later with `npx restless update`.
+ - **It does the work itself**, inside a coding agent or not. `init` hands a
+   coding agent a playbook because it edits your code; `init:oas` edits none,
+   so there is nothing to do in the open. It needs Claude Code or Codex
+   installed and signed in, and runs it on your machine.
+ - **Several APIs in one repo?** It sets up the first, lists the others, and
+   takes `--api <dir>` to choose.
+ - **It prints plain lines**, and one at least every 30 seconds, so nothing
+   watching the output thinks it hung.
+ - **A failure exits non-zero** with a one-line reason on stderr. That includes
+   a repo with no API in it.
+
+| option | what it does |
+| ------ | ------------ |
+| `--api <dir>` | Which API to set up, in a repo that has several. The directory that holds its server code. |
+| `--json` | Print one JSON object on stdout when it finishes (`ok`, `claimed`, `url`, `oasFile`, `endpoints`, ...). Progress goes to stderr. |
+
+It registers the project the way `init` does: `RESTLESS_KEY` goes in your
+`.env`, and `.restless/settings.json` records the API. Commit `.restless/`; keep
+the key out of git.
+
+If the dashboard's session can't take the project (the token expired mid-run,
+or was already used), your work is not thrown away: the spec is uploaded, and
+the command prints the claim link `npx restless login` would have, for you to
+open instead.
+
+## `init <token>` inside a coding agent
+
+`init` still prints the playbook for your agent (see [Running inside a coding
+agent](#running-inside-a-coding-agent)), without the email question and the
+claim link. The token is kept in `~/.restless/` (never in the repo) for the
+playbook's last command, `npx restless login`, which connects the project to
+your account and prints `Your API is in Restless`.
+
 # MCP Events
 
 Your backend pushes an event to Restless, and Restless delivers it to the AI
@@ -394,6 +473,11 @@ npx restless init:events --type "order.shipped=An order shipped" --broadcast api
    `npx restless telemetry disable` (or `DO_NOT_TRACK=1`), see exactly what
    would be sent with `RESTLESS_TELEMETRY_DEBUG=1`, and read the full list in
    [docs/telemetry.md](docs/telemetry.md).
+ - A command from your dashboard (`init:oas <token>`, `init <token>`) reports
+   its progress to the onboarding page as it runs. Those reports carry the name
+   of the step it is on, counts ("12 of 30 endpoints"), and the path of your
+   OpenAPI file within the repo. Never code, shell commands, other file paths,
+   or keys.
  - `npx restless feedback` sends only what you typed (the message, any
    `--context`, the email if you gave one) plus the request id, and at a terminal
    it shows you all of that and asks before sending.
