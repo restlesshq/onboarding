@@ -52,10 +52,10 @@ import { runFeedback, FEEDBACK_FLAGS } from '../lib/feedback.js';
 import { isInitCli, runInitCli } from '../steps/init-cli.js';
 import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
+import { sessionTokenFromArgv, secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
 import {
-  DONE_LINE, ONBOARDING_URL, sessionTokenFromArgv, secretsFromArgv, openSession, resumeSession,
-  saveSessionToken, clearSessionToken, endpointFraction, claimThroughSession,
-} from '../lib/onboarding-session.js';
+  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, claimAtLogin,
+} from '../steps/init-token.js';
 
 // Initialize debug capture FIRST, before anything else writes to stdout -
 // the stream wrappers need to be in place to record the welcome screen.
@@ -619,27 +619,6 @@ function printHelp() {
   console.log('');
 }
 
-/**
- * Open the dashboard's onboarding session for the token on the command line,
- * or exit. The first post is the token check and it happens before any work:
- * a token the server no longer knows can't claim a project, so there is no
- * point finding that out at the end.
- */
-async function openOnboardingOrExit(token) {
-  const session = openSession({ token, failOnExit: true });
-  const checked = await session.check();
-  debug.log('onboarding.token-check', { ok: checked.ok, status: checked.status });
-  if (checked.expired) {
-    console.log('');
-    console.log(red(`  ✗ This command has expired. Get a new one at ${ONBOARDING_URL}`));
-    console.log('');
-    // The user's to fix, with a new command. Not a failed setup worth a log.
-    debug.skipReport('onboarding: expired token');
-    await debug.flushAndExit(1);
-  }
-  return session;
-}
-
 // The token `init <token>` was given, if any. Without one, `init` is exactly
 // the command it has always been.
 const onboardingToken = sessionTokenFromArgv(process.argv);
@@ -736,15 +715,9 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // can report a name instead of a blank.
   const agentSlug = detectAgent();
 
-  // This process ends when the playbook is printed, and it is `login`, several
-  // commands from now, that claims. So the token waits in the user's config
-  // dir, keyed by this repo. If it can't be kept, the playbook falls back to
-  // the email question and the claim link, which need no token.
-  const tokenKept = planSession ? saveSessionToken(agentRoot, onboardingToken) : false;
-  if (tokenKept) planSession.status('Your coding agent is setting things up', 5);
-  // The latest `init` decides. One without a token asks for an email and ends
-  // on a claim link, so a token left by an earlier run must not claim instead.
-  else clearSessionToken(agentRoot);
+  // It is `login`, several commands from now, that claims: the token waits
+  // outside the repo until then. False means the playbook ends on a claim link.
+  const tokenKept = keepTokenForLogin(planSession, agentRoot, onboardingToken);
 
   console.log(buildAgentPlan({
     rootDir: agentRoot,
@@ -1198,15 +1171,8 @@ if (command === '--version' || command === '-v' || command === 'version') {
   plan.pin();
   setupInProgress = true;
 
-  // With an onboarding session, every spinner status also becomes the page's
-  // "happening right now" line, and the spec's endpoint count moves its bar.
-  const setSpinner = onboarding
-    ? onboarding.spinner(plan.setSpinner, (info) => {
-      const fraction = endpointFraction(info);
-      return fraction === null ? undefined : 12 + 23 * fraction;
-    })
-    : plan.setSpinner;
-  onboarding?.startHeartbeat();
+  // With an onboarding session, the spinner also feeds the dashboard's page.
+  const setSpinner = guidedSpinner(onboarding, plan.setSpinner);
   onboarding?.status('Mapping your API', 10);
 
   // Step 1: Generate OAS file - always run so the user sees the intro screen,
@@ -1354,14 +1320,9 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   setupInProgress = false;
 
-  // These two lines, exactly, last. The dashboard's prompt tells a coding
-  // agent that the first one means done. A slug means the project has an
-  // owner, whether the session claimed it or the claim-link fallback did.
-  if (onboarding && account?.slug) {
-    console.log('');
-    console.log(DONE_LINE);
-    console.log(`${SITE_URL}/api/${account.slug}`);
-  }
+  // A slug means the project has an owner, whether the session claimed it or
+  // the claim-link fallback did.
+  if (onboarding && account?.slug) printDone(account.slug);
 
 } else if (command === 'guide') {
   // ── npx restless guide [oas|sdk|<language>] ────────────────────────────
@@ -1581,7 +1542,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   }
   // In a setup the dashboard started (`init <token>`), each command the agent
   // runs moves the onboarding page along.
-  resumeSession(keyRoot)?.status('Project registered', 50);
+  postProgress(keyRoot, 'Project registered', 50);
   await debug.flushAndExit(0);
 
 } else if (command === 'register') {
@@ -1694,7 +1655,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   }
   console.log(`  ${dim(`.restless/settings.json now points at ${oasRel}. Commit .restless/ with your code.`)}`);
   console.log('');
-  resumeSession(regRoot)?.status(`OpenAPI file ready (${ops} endpoint${ops === 1 ? '' : 's'})`, 35);
+  postProgress(regRoot, `OpenAPI file ready (${ops} endpoint${ops === 1 ? '' : 's'})`, 35);
   await debug.flushAndExit(0);
 
 } else if (command === 'verify') {
@@ -1804,7 +1765,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   }
   // Only a pass is news for the onboarding page: a failing check is one the
   // agent is about to fix and run again.
-  if (result.ok) resumeSession(resolveProjectDirs(process.cwd()).rootDir)?.status('A live request reached Restless', 80);
+  if (result.ok) postProgress(resolveProjectDirs(process.cwd()).rootDir, 'A live request reached Restless', 80);
   await debug.flushAndExit(result.ok ? 0 : 1);
 
 } else if (command === 'login' || command === 'claim') {
@@ -1858,52 +1819,13 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // early or after a failed upload lets the dashboard claim a project without its spec or settings.
   const stagingFailed = artifacts.oas === 'failed' || artifacts.settings === 'failed';
 
-  // ── Claim through the dashboard's session ──────────────────────────────
-  // Skipped for a project that already has an owner. Anything short of a
-  // claim falls through to the claim link below, as if there were no session.
-  if (loginSession && artifacts.oas !== 'claimed') {
-    if (artifacts.oas !== 'uploaded') {
-      // The spec is the point of the project, and the token claims exactly
-      // once. Don't spend it on a project with no spec: the agent can fix
-      // that and run this again.
-      const missing = artifacts.oas !== 'failed';
-      const msg = missing ? 'No OpenAPI spec is registered for this project yet.' : artifacts.error || 'OAS upload failed.';
-      const fix = missing
-        ? `Run npx ${CLI_NAME} register --oas <file> first, then npx ${CLI_NAME} login again.`
-        : `Fix the spec, then run npx ${CLI_NAME} login again.`;
-      debug.log('error', { headline: msg });
-      if (asJson) console.log(JSON.stringify({ ok: false, error: msg, fix, uploads: artifacts }, null, 2));
-      else console.log(red(`\n  ✗ ${msg}\n`) + dim(`  ${fix}\n`));
-      debug.reportAfterRetry();
-      await debug.flushAndExit(1);
-    }
-    loginSession.status('Connecting to your account', 97);
-    const claim = await claimThroughSession({
-      session: loginSession, rootDir: loginRoot, projectId: entry.projectId, setupKey, writeKeyHash,
-    });
-    if (claim.setupKey) setupKey = claim.setupKey;
-    if (claim.outcome === 'claimed') {
-      const url = `${SITE_URL}/api/${claim.slug}`;
-      if (asJson) {
-        console.log(JSON.stringify({
-          ok: true, claimed: true, message: DONE_LINE, url, projectSlug: claim.slug,
-          projectId: entry.projectId, uploads: artifacts,
-        }, null, 2));
-      } else {
-        console.log('');
-        if (artifacts.oas === 'uploaded') {
-          console.log(`  ${green('✓')} Uploaded your OpenAPI spec${artifacts.endpoints ? dim(` (${artifacts.endpoints} endpoints)`) : ''}.`);
-        }
-        console.log(`  ${green('✓')} Connected to the account that started this setup. Nothing to open.`);
-        console.log('');
-        // These two lines, exactly, last: the first one means done.
-        console.log(DONE_LINE);
-        console.log(url);
-      }
-      await debug.flushAndExit(0);
-    }
-    debug.log('login.session-fallback', { outcome: claim.outcome, reason: claim.reason });
-  }
+  // A setup that began as `init <token>` claims through the dashboard's
+  // session. Anything short of a claim carries on to the claim link below.
+  const viaSession = await claimAtLogin({
+    session: loginSession, artifacts, rootDir: loginRoot, projectId: entry.projectId, setupKey, writeKeyHash, asJson,
+  });
+  if (viaSession.exitCode !== undefined) await debug.flushAndExit(viaSession.exitCode);
+  setupKey = viaSession.setupKey;
   const emailLinked = !creds.setupEmail || artifacts.oas === 'claimed' ? null
     : stagingFailed ? false
     : await saveSetupEmail({ projectId: entry.projectId, setupKey, email: creds.setupEmail });
