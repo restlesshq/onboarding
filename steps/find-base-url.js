@@ -2,6 +2,7 @@ import path from 'path';
 import { bold, dim, cyan, askWithPreview, singleSelect } from '../lib/ui.js';
 import { runAI, loadPrompt } from '../lib/ai.js';
 import { CLI_NAME } from '../lib/config.js';
+import { isInteractive } from '../lib/env.js';
 import { findBaseUrl, dropDoubledMount, endpointPaths, describeSources, sourceNote, WHERE_TO_LOOK } from '../lib/base-url-ladder.js';
 import * as debug from '../lib/debug.js';
 
@@ -9,10 +10,13 @@ import * as debug from '../lib/debug.js';
  * Settle the API's production base URL during setup: run the ladder in
  * `lib/base-url-ladder.js`, then say what it picked, or ask.
  *
- *   unattended   nobody to ask. A sure pick is recorded and named; anything
- *                less is not recorded, and the guesses are handed back so the
- *                caller can tell a coding agent to find out and pass it in.
- *                A model reads the repo for it when the quick search is unsure.
+ *   nobody to ask  `unattended` (`init:oas`), or a guided run with no
+ *                terminal (CI, a pipe, a coding agent), where a prompt would
+ *                answer itself with its default. A sure pick is recorded and
+ *                named; anything less is not recorded, and the guesses are
+ *                handed back so the caller can tell a coding agent to find
+ *                out and pass it in. A model reads the repo for it when the
+ *                quick search is unsure.
  *   at a terminal  the person is asked, as before: with the pick prefilled,
  *                or with the guesses to choose from. No model run: the
  *                person is right there and knows.
@@ -24,13 +28,15 @@ import * as debug from '../lib/debug.js';
 export async function settleBaseUrl({
   rootDir, packageDir, apiRootDir = '.', oasDoc = null, stated = null,
   unattended = false, update, setSpinner, firstEndpoint = '/example', onPhase = null,
-  find = findBaseUrl,
+  find = findBaseUrl, interactive = isInteractive(),
 }) {
+  // A question nobody can answer returns its prefill, which would record a guess unconfirmed.
+  const nobody = unattended || !interactive;
   const apiDirAbs = path.resolve(packageDir, apiRootDir || '.');
   const dirs = [apiDirAbs, packageDir, rootDir];
   const specPaths = endpointPaths(oasDoc);
 
-  const hunt = unattended
+  const hunt = nobody
     ? async (known) => {
       try {
         return await runAI(loadPrompt('find-base-url', { known }), rootDir, {
@@ -62,7 +68,7 @@ export async function settleBaseUrl({
   // was found or asked for. `servers` in someone's own spec is left as written.
   const settle = (url) => (search.how === 'spec' && url === search.url ? { url, removed: '' } : dropDoubledMount(url, specPaths));
 
-  if (unattended) {
+  if (nobody) {
     const { url, removed } = settle(search.url || '');
     const lines = [];
     if (url) {

@@ -27,7 +27,9 @@ afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 const found = (url, source = 'render.yaml') => async () => ({ url, source, how: 'found', guesses: [], tie: false });
 const unsure = (guesses, tie = false) => async () => ({ url: null, source: null, how: 'found', guesses, tie });
 const guess = (url, ...sources) => ({ url, sources, score: 60, env: 'unknown', answered: true });
+// `interactive`: someone is at a terminal. Under the test runner nobody is, so the terminal cases say so.
 const settle = (opts) => settleBaseUrl({ rootDir: tmp, packageDir: tmp, update, setSpinner: () => {}, ...opts });
+const atTerminal = (opts) => settle({ interactive: true, ...opts });
 const API_PATHS = { paths: { '/api/pets': { get: {} }, '/api/owners': { get: {} } } };
 
 describe('with nobody to ask', () => {
@@ -138,7 +140,7 @@ describe('at a terminal', () => {
   it('asks as it always has, with a sure pick prefilled, and runs no model', async () => {
     ui.askWithPreview.mockResolvedValue('https://api.widgetco.dev');
     let huntGiven = 'unset';
-    const res = await settle({
+    const res = await atTerminal({
       firstEndpoint: '/pets',
       find: async (opts) => { huntGiven = opts.hunt; return found('https://api.widgetco.dev')(); },
     });
@@ -156,7 +158,7 @@ describe('at a terminal', () => {
 
   it('asks with nothing prefilled when nothing was found, the same question as before', async () => {
     ui.askWithPreview.mockResolvedValue('');
-    const res = await settle({ firstEndpoint: '/pets', find: unsure([]) });
+    const res = await atTerminal({ firstEndpoint: '/pets', find: unsure([]) });
     expect(res.domain).toBe('');
     expect(shown.at(-1)).toBe('  So we know /pets lives at <base-url>/pets.');
     expect(ui.askWithPreview.mock.calls[0][1].defaultValue).toBe('');
@@ -165,7 +167,7 @@ describe('at a terminal', () => {
   it('shows the best guesses to pick from when it could not choose, then lets the pick be edited', async () => {
     ui.singleSelect.mockResolvedValue(1);
     ui.askWithPreview.mockImplementation(async (_prompt, { defaultValue }) => defaultValue);
-    const res = await settle({ find: unsure([guess('https://a.widgetco.dev', 'Vercel'), guess('https://b.customer.dev', 'Vercel', 'README.md')], true) });
+    const res = await atTerminal({ find: unsure([guess('https://a.widgetco.dev', 'Vercel'), guess('https://b.customer.dev', 'Vercel', 'README.md')], true) });
     const [items, opts] = ui.singleSelect.mock.calls[0];
     expect(items).toEqual([
       { label: 'https://a.widgetco.dev', hint: 'from Vercel' },
@@ -181,14 +183,14 @@ describe('at a terminal', () => {
   it('"Something else" leads to the empty question', async () => {
     ui.singleSelect.mockResolvedValue(2);
     ui.askWithPreview.mockResolvedValue('https://typed.widgetco.dev');
-    const res = await settle({ find: unsure([guess('https://a.widgetco.dev', 'Vercel'), guess('https://b.customer.dev', 'Vercel')]) });
+    const res = await atTerminal({ find: unsure([guess('https://a.widgetco.dev', 'Vercel'), guess('https://b.customer.dev', 'Vercel')]) });
     expect(ui.askWithPreview.mock.calls[0][1].defaultValue).toBe('');
     expect(res.domain).toBe('https://typed.widgetco.dev');
   });
 
   it('prefills a single unsure guess, and says it is a guess', async () => {
     ui.askWithPreview.mockImplementation(async (_prompt, { defaultValue }) => defaultValue);
-    const res = await settle({ find: unsure([guess('https://larkspur.onrender.com', 'render.yaml')]) });
+    const res = await atTerminal({ find: unsure([guess('https://larkspur.onrender.com', 'render.yaml')]) });
     expect(ui.singleSelect).not.toHaveBeenCalled();
     expect(shown.at(-1)).toBe('  Our best guess, from render.yaml. Check it, then press enter, or edit it.');
     expect(res.domain).toBe('https://larkspur.onrender.com');
@@ -196,7 +198,7 @@ describe('at a terminal', () => {
 
   it('drops a doubled mount from what was typed, shows it in the preview, and has a line to say so', async () => {
     ui.askWithPreview.mockResolvedValue('https://widgetco.dev/api');
-    const res = await settle({ oasDoc: API_PATHS, firstEndpoint: '/api/pets', find: unsure([]) });
+    const res = await atTerminal({ oasDoc: API_PATHS, firstEndpoint: '/api/pets', find: unsure([]) });
     expect(res.domain).toBe('https://widgetco.dev');
     const { preview } = ui.askWithPreview.mock.calls[0][1];
     expect(plain(preview('https://widgetco.dev/api'))).toBe('  Your requests: https://widgetco.dev/api/pets');
@@ -208,8 +210,39 @@ describe('at a terminal', () => {
 
   it('stores what was typed as typed when nothing is doubled', async () => {
     ui.askWithPreview.mockResolvedValue('http://API.widgetco.dev/v1');
-    const res = await settle({ oasDoc: { paths: { '/pets': {} } }, find: unsure([]) });
+    const res = await atTerminal({ oasDoc: { paths: { '/pets': {} } }, find: unsure([]) });
     expect(res.domain).toBe('http://API.widgetco.dev/v1');
+  });
+});
+
+// A guided `init` in CI, through a pipe or under a coding agent: its prompts
+// return their prefill unseen, so it must not get as far as one.
+describe('a guided run with no terminal', () => {
+  it('records nothing it is unsure of, a single guess or a tie, and asks no prompt', async () => {
+    for (const [guesses, tie] of [
+      [[guess('https://pets-api.onrender.com', 'render.yaml')], false],
+      [[guess('https://api.widgetco.dev', 'Vercel'), guess('https://docs.widgetco.dev', 'Vercel')], true],
+    ]) {
+      const res = await settle({ interactive: false, find: unsure(guesses, tie) });
+      expect(res.domain).toBe('');
+      expect(res.search.url).toBeNull();
+    }
+    expect(shown.join('\n')).toContain('Base URL: not recorded.');
+    expect(shown.join('\n')).toContain('https://pets-api.onrender.com (from render.yaml)');
+    expect(ui.askWithPreview).not.toHaveBeenCalled();
+    expect(ui.singleSelect).not.toHaveBeenCalled();
+  });
+
+  it('records a sure pick and names it, and has a model look when the quick search is unsure', async () => {
+    const res = await settle({ interactive: false, find: found('https://api.widgetco.dev') });
+    expect(res.domain).toBe('https://api.widgetco.dev');
+    expect(shown[0]).toBe('  Base URL: https://api.widgetco.dev (from render.yaml)');
+
+    let hunt;
+    await settle({ interactive: false, find: async (opts) => { hunt = opts.hunt; return unsure([])(); } });
+    expect(typeof hunt).toBe('function');
+    await atTerminal({ find: async (opts) => { hunt = opts.hunt; return found('https://api.widgetco.dev')(); } });
+    expect(hunt).toBeNull();
   });
 });
 
