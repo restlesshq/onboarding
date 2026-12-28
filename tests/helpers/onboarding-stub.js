@@ -57,6 +57,9 @@ if (target && plan.spec) {
   fs.writeFileSync(target[1], plan.spec);
   emit({ id: 'f1', type: 'file_change', changes: [{ path: target[1], kind: 'add' }] });
   emit({ id: 'm1', type: 'agent_message', text: 'Wrote the spec.' });
+} else if (prompt.includes('PRODUCTION base URL') && plan.baseUrlReply) {
+  // The model's answer to "where does this API live": see prompts/find-base-url.md.
+  emit({ id: 'm1', type: 'agent_message', text: plan.baseUrlReply });
 } else if (prompt.includes('"repoKind"')) {
   emit({ id: 'm1', type: 'agent_message', text: JSON.stringify({
     repoKind: plan.repoKind || (plan.apis && plan.apis.length ? 'api' : 'unknown'),
@@ -174,7 +177,8 @@ export async function createWorld() {
      * With no plan it is only ever looked for: the agent check finds it, and a
      * repo that is already mapped needs no model. With a plan it stands in for
      * the model: `apis` is its answer to the scan, `spec` is the file it writes
-     * when asked for one, and every prompt it is handed is kept for the test.
+     * when asked for one, `baseUrlReply` is what it says when asked for the
+     * production address, and every prompt it is handed is kept for the test.
      */
     installCodex(plan = null) {
       const file = path.join(bin, 'codex');

@@ -54,7 +54,7 @@ function describePatch(paths) {
 export default {
   name: 'codex',
 
-  async run(prompt, cwd, { onStatus, onReport } = {}) {
+  async run(prompt, cwd, { onStatus, onReport, readOnly = false } = {}) {
     const edited = new Set();
     // Mirrors the claude.js mutation counter so debug logs from either
     // provider answer "did the AI actually write?" the same way. Codex
@@ -96,7 +96,8 @@ export default {
         'exec',
         '--json',
         '--sandbox',
-        'workspace-write',
+        // `readOnly`: a run that only looks gets a sandbox that cannot write.
+        readOnly ? 'read-only' : 'workspace-write',
         '--skip-git-repo-check',
         '-C',
         cwd,

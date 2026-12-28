@@ -39,7 +39,9 @@ import { apiDirKey, loadSettings, saveSettings, upsertApi, usablePrefix, formatR
 import { findExistingEnvFile, existingRestlessKey, replaceRestlessKey } from '../steps/prepare-account.js';
 import { generateWriteKey, ensureProject, hashWriteKey, loadProjectCreds, pollForLandedLog, rememberSetupEmail, saveSetupEmail, stageForClaim } from '../lib/project-init.js';
 import { normalizeBaseUrl, parseStatus, describeDiagnosis, diagnoseFromHeaders, splitCurlIncludeOutput, fixContext } from '../lib/test-diagnosis.js';
-import { checkOasServers, guessBaseUrl, isPlausibleBaseUrl } from '../lib/base-url.js';
+import { checkOasServers, isPlausibleBaseUrl } from '../lib/base-url.js';
+import { baseUrlForGuide } from '../steps/find-base-url.js';
+import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { safeWriteFileSync, safeAppendFileSync } from '../lib/pathGuard.js';
 import { fatalError, isFatalExit } from '../lib/errors.js';
 import { claudeSignedOut } from '../lib/claude-auth.js';
@@ -1351,13 +1353,8 @@ if (command === '--version' || command === '-v' || command === 'version') {
     const { rootDir: guideRoot, packageDir: guidePkgDir } = resolveProjectDirs(process.cwd());
     const guideSettings = loadSettings(guideRoot);
     const guideApi = guideSettings.apis?.[0];
-    // Same deterministic base-URL guess the guided flow prefolds into its
-    // user prompt - deploy manifests, env templates, the README. Handing the
-    // agent a vetted candidate is what keeps localhost out of servers[0].url.
-    const guess = guideApi?.baseUrl ? null : guessBaseUrl({ dirs: [guidePkgDir, guideRoot] });
-    const domainInstruction = guess
-      ? `${guess.url} (deterministic guess from ${guess.source} - verify it against the code; if it's wrong and you can't confirm the real public URL, ask the user)`
-      : '(unknown. Ask the user for the API\'s PUBLIC base URL - never put localhost, 127.0.0.1, or a dev port in servers[0].url. If the user confirms no public URL exists, use a relative mount path like "/" instead)';
+    // The same search the guided flow runs. See `baseUrlForGuide`.
+    const domainInstruction = guideApi?.baseUrl ? '' : await baseUrlForGuide([guidePkgDir, guideRoot], guideRoot);
     // The prompt is normally rendered with values the guided run has already
     // worked out. Here the agent is the one who works them out, so the
     // placeholders that would carry them become instructions instead.
@@ -1834,6 +1831,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // Only once staging fully succeeded: after a claim the server refuses staged uploads, so linking
   // early or after a failed upload lets the dashboard claim a project without its spec or settings.
   const stagingFailed = artifacts.oas === 'failed' || artifacts.settings === 'failed';
+  if (!asJson) for (const line of describeBaseUrlFix(artifacts.baseUrlFix)) console.log(line);
 
   // A setup that began as `init <token>` claims through the dashboard's
   // session. Anything short of a claim carries on to the claim link below.

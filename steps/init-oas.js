@@ -21,6 +21,9 @@ import {
 } from '../lib/onboarding-session.js';
 import { announceAccount, ACCOUNT_CHECK_FAILED } from './init-token.js';
 import generateOas from './generate-oas.js';
+import { publicHttpsUrl } from '../lib/base-url-scan.js';
+import { agentAskLines, describeSources } from '../lib/base-url-ladder.js';
+import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { provisionProjectKey } from './prepare-account.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
@@ -58,6 +61,7 @@ export function isInitOas(argv) {
 /** Flag reference, shared by `--help` here and the main help screen. */
 export const OAS_FLAGS = [
   ['--api <dir>', 'Which API to set up, in a repo that has several'],
+  ['--base-url <url>', "Your API's public production address, if you know it"],
   ['--json', 'One JSON result on stdout. Progress goes to stderr'],
 ];
 
@@ -93,6 +97,7 @@ const PROGRESS = {
   writing: 25,
   written: 80,
   checking: 85,
+  baseUrl: 88,
   uploading: 92,
   connecting: 97,
 };
@@ -228,6 +233,14 @@ export async function runInitOas({
     return fail(`--api ${apiFlag.value}: no such directory here.`, { userError: true });
   }
 
+  // The production address, when whoever runs this already knows it. It is
+  // then recorded as given and nothing is searched for.
+  const baseUrlFlag = readFlag(argv, '--base-url');
+  const statedBaseUrl = baseUrlFlag.present ? publicHttpsUrl(baseUrlFlag.value || '', { stated: true }) : null;
+  if (baseUrlFlag.present && !statedBaseUrl) {
+    return fail("--base-url needs your API's public https address, e.g. --base-url https://api.acme.com (never localhost or a private address).", { userError: true });
+  }
+
   // ── 2. Whose account is it? ─────────────────────────────────────
   // Before anything else, the first post included. This command asks nothing
   // and signs nobody in, so the one thing between a pasted command and an API
@@ -347,6 +360,7 @@ export async function runInitOas({
       aiTool: provider.label,
       unattended: true,
       apiDir: apiFlag.value,
+      baseUrl: statedBaseUrl,
       skipTestCurl: true,
       onPhase: (name, info = {}) => {
         if (name === 'looking') status('Looking for an OpenAPI file', PROGRESS.looking, PROGRESS.writing, SCAN_CREEP_MS);
@@ -363,6 +377,8 @@ export async function runInitOas({
           );
         }
         else if (name === 'checking') status('Checking the file', PROGRESS.checking, PROGRESS.uploading);
+        // Only said when a model has to go and read for it: the quick search is seconds.
+        else if (name === 'base-url') status('Looking for your production URL', PROGRESS.baseUrl, PROGRESS.uploading);
       },
     });
     setSpinner('');
@@ -423,6 +439,25 @@ export async function runInitOas({
     });
     if (artifacts.oas !== 'uploaded') return uploadFailed(artifacts.error);
     if (artifacts.settings === 'failed') console.log(`  ${yellow('!')} ${dim(artifacts.settingsError || 'Settings upload skipped.')}`);
+    // The server dropped a doubled path from the base URL: the file was
+    // brought into line if it is ours, and either way it is said.
+    for (const line of describeBaseUrlFix(artifacts.baseUrlFix)) console.log(line);
+
+    // The base URL as it ended up, and when there is none, what a coding
+    // agent is to do about it: look, then ask its user, then pass it in.
+    // After the claim that is `update --base-url`, which saves it in the repo
+    // and says whether it reached the dashboard.
+    const search = oasResult.baseUrlSearch || null;
+    const baseUrl = (artifacts.baseUrlFix?.outcome === 'rewritten' && artifacts.baseUrlFix.baseUrl) || oasResult.domain || null;
+    const baseUrlNext = baseUrl ? null : agentAskLines(search, {
+      passWith: `npx ${CLI_NAME} update --base-url <url> (it says whether the dashboard got it; if not, give your user the URL to enter there)`,
+    });
+    const tellAboutBaseUrl = () => {
+      if (baseUrl) return;
+      if (readByAgent()) for (const line of baseUrlNext) console.log(line);
+      else console.log(`  ${yellow('!')} No production base URL was recorded. Add it in your dashboard, or run ${cyan(`npx ${CLI_NAME} update --base-url <url>`)}.`);
+      console.log('');
+    };
 
     // ── 6. Claim it into the account the token belongs to ─────────
     status('Connecting to your account', PROGRESS.connecting);
@@ -440,6 +475,12 @@ export async function runInitOas({
       oasFile: api.oasFile,
       endpoints: artifacts.endpoints,
       generated,
+      baseUrl,
+      baseUrlSource: baseUrl ? search?.source || null : null,
+      ...(!baseUrl && {
+        baseUrlGuesses: (search?.guesses || []).map((guess) => ({ url: guess.url, from: describeSources(guess.sources) })),
+        baseUrlNext: baseUrlNext.join('\n'),
+      }),
       envFile: envRel,
       envIgnoredByGit: envGit.ignored,
       ...envGit.json,
@@ -453,9 +494,10 @@ export async function runInitOas({
       console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
     }
     console.log(`  ${dim('Commit the .restless/ folder with your code. Keep the key out of git.')}`);
+    console.log('');
+    tellAboutBaseUrl();
     // Last thing before the link or the done line, so it is not lost above them.
     if (envGit.lines.length) warnAboutEnv();
-    else console.log('');
 
     // ── 6b. The session wouldn't take it: fall back to the claim link ──
     // The spec is staged and the setup key is live, so the work isn't thrown

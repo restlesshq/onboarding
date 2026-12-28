@@ -439,8 +439,9 @@ Built to be run by a coding agent, or by you, without anyone answering
 questions:
 
  - **It never asks.** Where `init` would ask, it takes the default and says
-   which. The base URL is the one found in your repo (deploy config, env
-   templates, the README); change it later with `npx restless update`.
+   which. It looks for your API's production base URL itself (see
+   [The production base URL](#the-production-base-url)), or takes it from
+   `--base-url`.
  - **It does the work itself**, inside a coding agent or not. `init` hands a
    coding agent a playbook because it edits your code; `init:oas` edits none,
    so there is nothing to do in the open. It needs Claude Code or Codex
@@ -455,7 +456,8 @@ questions:
 | option | what it does |
 | ------ | ------------ |
 | `--api <dir>` | Which API to set up, in a repo that has several. The directory that holds its server code. |
-| `--json` | Print one JSON object on stdout when it finishes (`ok`, `claimed`, `url`, `oasFile`, `endpoints`, `envIgnoredByGit`, `envWarning`, ...). Progress goes to stderr. |
+| `--base-url <url>` | Your API's public production address, if you know it. Recorded as given, with no search. Must be `https` on a public host. |
+| `--json` | Print one JSON object on stdout when it finishes (`ok`, `claimed`, `url`, `oasFile`, `endpoints`, `baseUrl`, `baseUrlSource`, `envIgnoredByGit`, `envWarning`, ...). Progress goes to stderr. |
 
 It registers the project the way `init` does: `RESTLESS_KEY` goes in your
 `.env`, and `.restless/settings.json` records the API. Commit `.restless/`; keep
@@ -483,6 +485,80 @@ away: the spec is uploaded, and the command prints the claim link
 `npx restless login` would have, for you to open instead. The command says so
 as soon as it finds out, not only at the end, and while the page can still be
 told, it says to look in your terminal for the link.
+
+## The production base URL
+
+Setup finds your API's public address itself, so you are not left to type it
+into the dashboard afterwards. It looks in this order, strongest evidence
+first:
+
+ 1. **Your OpenAPI file.** A public `https` address in `servers` is taken as
+    written. A plain `http` one is not: its `https` twin is tried like any
+    other find below.
+ 2. **Your repo.** Deploy config (`vercel.json` / `vercel.ts`, `render.yaml`,
+    `fly.toml`, `wrangler.toml`, `serverless.yml`, compose labels, a Kubernetes
+    ingress, Terraform, Pulumi, a GitHub Actions deploy environment, `CNAME`),
+    env templates and `.env.production`, the README and `docs/`, and base URLs,
+    OAuth callbacks and CORS origins in your code.
+ 3. **Your hosting platform**, through its own CLI, and only if that CLI is
+    already installed, already signed in, and already knows which project this is:
+    `vercel`, `fly`, `render`, `netlify`, `railway`, `heroku`, and `gh` for
+    the repo's homepage and production deployment. In a git worktree, which
+    has no `.vercel/` or `.netlify/` of its own, the main checkout's link is
+    read.
+ 4. **One request** to each of the best few, to see that something answers.
+ 5. **Your coding agent reads the repo for it**, when the steps above leave it
+    unsettled and nobody is there to ask (`init:oas`). An address it reports
+    counts only if a file in your repo has that hostname written in it.
+
+It then says what it picked and where from, in one line:
+
+```
+  Base URL: https://api.acme.com (from render.yaml)
+```
+
+A wrong address is worse than none, so it only records one it is sure of: it
+answered, it is not a preview or staging address, and no other address has a
+comparable claim. A platform's default domain worked out from a project name
+(`my-api.onrender.com`, `my-api.vercel.app`) is never recorded on that alone,
+since the name may be someone else's. Otherwise:
+
+ - **At a terminal** you are asked, as before, with the best guess filled in
+   or the guesses to pick from.
+ - **Under a coding agent** nothing is recorded, the guesses are listed, and the
+   agent is told to look further, then ask you in chat, then pass your answer
+   in: `servers[0].url` in the playbook, `npx restless update --base-url <url>`
+   after `init:oas`.
+ - If that fails too, your dashboard asks.
+
+What it will not do:
+
+ - **Change anything.** Every step only reads. It never logs a CLI in, links a
+   project, installs anything, or answers a prompt for you; a platform command
+   that would need any of that is skipped. Each gets a few seconds and no
+   stdin. `RESTLESS_SKIP_PLATFORM_LOOKUP=1` turns the platform step off.
+ - **Read your secrets.** It never opens `.env` or `.env.local`. From the env
+   files it does read it takes only URL-shaped values of a short list of names
+   (`API_URL`, `BASE_URL`, `NEXT_PUBLIC_APP_URL`...). No file contents and no
+   CLI output are sent anywhere, logged, or put in telemetry.
+ - **Accept** `localhost`, a private or `.internal` address, an IP address, a
+   tunnel, plain `http`, or a host that belongs to another product. The one
+   request is a `GET` that follows no redirect and reads no body, sent only to
+   a hostname that resolves to public addresses.
+
+**A doubled path.** If the address ends in a mount that every endpoint in the
+spec already starts with (`https://acme.com/api` with `/api/users`), requests
+would go to `/api/api/users`. Setup drops the repeat from an address it found
+or was given, and says so:
+
+```
+  Base URL: https://acme.com (from render.yaml; dropped /api, your endpoints already start with it)
+```
+
+Your dashboard applies the same rule to a spec uploaded during setup. If it
+drops something setup did not, a spec the CLI wrote is brought into line and
+you are told; a spec you wrote is never edited, and you get a warning instead.
+`npx restless update` pushes your spec exactly as it is, and only warns.
 
 ## `init <token>` inside a coding agent
 

@@ -446,6 +446,8 @@ describe('init:oas <token>', () => {
         oasFile: 'docs/openapi.json',
         endpoints: 2,
         generated: false,
+        baseUrl: 'https://api.pets.example',
+        baseUrlSource: 'your OpenAPI file',
         envFile: '.env',
         envIgnoredByGit: true,
         // The optional MCP command, named and never run. See `tests/mcp.test.js`.
@@ -909,6 +911,249 @@ describe('init:oas <token>', () => {
       const res = await world.run(['init:oas', TOKEN, '--api', 'services/billing']);
       expect(res.status).toBe(0);
       expect(res.stdout).toContain('Uploaded services/billing/openapi.json');
+    });
+  });
+  // The production base URL: found during setup, or passed in. Nothing here
+  // reaches past the stub: a spec's own server is taken at its word, an
+  // address passed in is taken as given, and these repos name no other.
+  describe('the production base URL', () => {
+    // What the model writes when it has no address: the placeholder, which setup replaces.
+    const NO_SERVER = (paths = ['/pets', '/pets/{id}']) => JSON.stringify({
+      openapi: '3.0.3',
+      info: { title: 'Pets', version: '1' },
+      servers: [{ url: 'https://example.com' }],
+      paths: Object.fromEntries(paths.map((p) => [p, { get: { responses: { 200: { description: 'ok' } } } }])),
+    });
+    const written = () => JSON.parse(fs.readFileSync(path.join(world.repo, '.restless', 'openapi.json'), 'utf8'));
+    const settings = () => JSON.parse(fs.readFileSync(path.join(world.repo, '.restless', 'settings.json'), 'utf8'));
+    const AGENT_LINES = [
+      'If you are a coding agent: this API has no production base URL on record yet. Find it before you finish.',
+      'Look for it yourself first: deploy config (vercel.json, render.yaml, fly.toml, netlify.toml, railway.json, wrangler.toml, serverless.yml, Terraform, Kubernetes ingress, GitHub Actions deploy steps), the README and docs, client code and tests that call the API, CORS and OAuth callback settings, env templates such as .env.example (never .env itself), and the hosting platform through a CLI that is already signed in (read-only: never log in, link a project or change anything).',
+      'If you are still not sure, ask your user in chat: "What is the public production URL of this API?" Do not guess, and never use localhost or a staging address.',
+      'Then run: npx restless update --base-url <url> (it says whether the dashboard got it; if not, give your user the URL to enter there)',
+      'If your user says there is no public URL yet, leave it; they can add it later in their dashboard.',
+    ];
+
+    it("takes a spec's own server, says where it came from, and asks no model", async () => {
+      world.mappedRepo();
+      world.installCodex();
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).toBe(0);
+      expect(res.lines).toContain('  Base URL: https://api.pets.example (from your OpenAPI file)');
+      expect(settings().apis[0].baseUrl).toBe('https://api.pets.example');
+      expect(world.prompts()).toEqual([]);
+      expect(res.stdout).not.toContain('If you are a coding agent: this API has no production base URL');
+    });
+
+    describe('--base-url', () => {
+      beforeEach(() => {
+        world.codeRepo();
+        world.installCodex({ apis: [PETS_API], spec: NO_SERVER() });
+      });
+
+      it('is recorded as given, in the settings and in the spec that is uploaded, with no search', async () => {
+        const res = await world.run(['init:oas', TOKEN, '--base-url', 'https://api.widgetco.dev/v1/']);
+        expect(res.status).toBe(0);
+        expect(res.lines).toContain('  Base URL: https://api.widgetco.dev/v1 (from --base-url)');
+        expect(settings().apis[0].baseUrl).toBe('https://api.widgetco.dev/v1');
+        expect(written().servers).toEqual([{ url: 'https://api.widgetco.dev/v1' }]);
+        expect(JSON.parse(world.calls.find((c) => c.route === 'oas').body.oas_raw).servers).toEqual([{ url: 'https://api.widgetco.dev/v1' }]);
+        expect(world.calls.find((c) => c.route === 'settings').body.settings.apis[0].baseUrl).toBe('https://api.widgetco.dev/v1');
+        // Find the API, write the spec. Nobody is asked where it lives.
+        expect(world.prompts()).toHaveLength(2);
+        expect(res.lines.slice(-2)).toEqual(['Your API is in Restless', `${world.siteUrl}/api/pets`]);
+      });
+
+      it('is never read as the token, wherever it sits', async () => {
+        const res = await world.run(['init:oas', '--base-url', 'https://api.widgetco.dev', TOKEN, '--json']);
+        expect(res.status).toBe(0);
+        expect(JSON.parse(res.stdout)).toMatchObject({ ok: true, baseUrl: 'https://api.widgetco.dev', baseUrlSource: '--base-url' });
+      });
+
+      it('loses the mount every endpoint already starts with, and the line says so', async () => {
+        world.installCodex({ apis: [PETS_API], spec: NO_SERVER(['/api/pets', '/api/pets/{id}']) });
+        const res = await world.run(['init:oas', TOKEN, '--base-url', 'https://widgetco.dev/api']);
+        expect(res.status).toBe(0);
+        expect(res.lines).toContain('  Base URL: https://widgetco.dev (from --base-url; dropped /api, your endpoints already start with it)');
+        expect(written().servers).toEqual([{ url: 'https://widgetco.dev' }]);
+        expect(settings().apis[0].baseUrl).toBe('https://widgetco.dev');
+      });
+
+      it.each([
+        ['localhost', ['--base-url', 'http://localhost:3000']],
+        ['plain http', ['--base-url', 'http://api.widgetco.dev']],
+        ['a private address', ['--base-url', 'https://192.168.1.20']],
+        ['words', ['--base-url', 'production']],
+        ['nothing', ['--base-url']],
+      ])('refuses %s before any request, with a reason on stderr', async (_name, flag) => {
+        const res = await world.run(['init:oas', TOKEN, ...flag]);
+        expect(res.status).toBe(1);
+        expect(res.stderr.trim()).toBe("--base-url needs your API's public https address, e.g. --base-url https://api.acme.com (never localhost or a private address).");
+        expect(world.calls).toEqual([]);
+        expect(res.stdout).not.toContain('submit-debug');
+      });
+    });
+
+    describe('when none can be found', () => {
+      beforeEach(() => world.codeRepo());
+
+      it('still finishes, records none, and tells a coding agent to look, then ask, then pass it in', async () => {
+        world.installCodex({ apis: [PETS_API], spec: NO_SERVER() });
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(0);
+        expect(res.lines).toContain('  No public base URL found in this repo, so none was recorded.');
+        // The done line and the URL stay the last two lines, exactly.
+        expect(res.lines.slice(-2)).toEqual(['Your API is in Restless', `${world.siteUrl}/api/pets`]);
+        const at = res.lines.indexOf(AGENT_LINES[0]);
+        expect(res.lines.slice(at, at + AGENT_LINES.length)).toEqual(AGENT_LINES);
+        expect(at).toBeGreaterThan(res.lines.findIndex((l) => l.includes('Uploaded .restless/openapi.json')));
+
+        // Nothing made up: no base URL in the settings, a relative server in the spec.
+        expect(settings().apis[0].baseUrl).toBeNull();
+        expect(written().servers).toEqual([{ url: '/' }]);
+      });
+
+      it('has a model read the repo for it first, tells the page only that it is looking, and sends no address anywhere', async () => {
+        world.installCodex({ apis: [PETS_API], spec: NO_SERVER() });
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.status).toBe(0);
+
+        const prompts = world.prompts();
+        expect(prompts).toHaveLength(3);
+        expect(prompts[2]).toContain('Find the public PRODUCTION base URL of the API in this repository');
+        expect(prompts[2]).toContain('What it found:\n\nNothing.');
+        expect(world.posts('status').map((s) => [s.message, s.progress])).toEqual([
+          ['Started', 1],
+          ['Checking your coding agent', 5],
+          ['Looking for an OpenAPI file', 10],
+          ['None found, writing one from the code', 25],
+          ['Checking the file', 85],
+          ['Looking for your production URL', 88],
+          ['Uploading to Restless', 92],
+          ['Connecting to your account', 97],
+        ]);
+        for (const post of world.posts()) expect(post.message).not.toMatch(/https?:/);
+      });
+
+      it("drops a model's answer that no file in the repo backs up", async () => {
+        world.installCodex({
+          apis: [PETS_API], spec: NO_SERVER(),
+          baseUrlReply: JSON.stringify({ candidates: [
+            // From memory: the host is written nowhere in this repo.
+            { url: 'https://api.widgetco.dev', file: 'server.js', environment: 'production' },
+            { url: 'https://api.widgetco.dev', file: '../../etc/hosts', environment: 'production' },
+            { url: 'http://localhost:3000', file: 'server.js', environment: 'production' },
+          ] }),
+        });
+        const res = await world.run(['init:oas', TOKEN, '--json']);
+        expect(res.status).toBe(0);
+        const out = JSON.parse(res.stdout);
+        expect(out).toMatchObject({ ok: true, claimed: true, baseUrl: null, baseUrlSource: null, baseUrlGuesses: [] });
+        expect(out.baseUrlNext.split('\n')).toEqual(AGENT_LINES);
+        expect(settings().apis[0].baseUrl).toBeNull();
+        expect(world.repoText()).not.toContain('widgetco');
+      });
+
+      it('puts the agent block ahead of the claim link when the session cannot take the project', async () => {
+        world.installCodex({ apis: [PETS_API], spec: NO_SERVER() });
+        world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
+        world.routes.authStart = () => ({ status: 200, body: {} });
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.status).toBe(0);
+        const at = res.lines.indexOf(AGENT_LINES[0]);
+        expect(at).toBeGreaterThan(-1);
+        expect(at).toBeLessThan(res.lines.findIndex((l) => l.trim() === GIVE_LINK));
+        expect(res.lines.at(-1)).toMatch(/^http/);
+      });
+    });
+
+    describe('a hosting CLI that is installed and signed in', () => {
+      // Retried: each command the CLI runs has a time limit, and on a machine
+      // busy enough to miss it the lookup is skipped, which is the design.
+      it('is asked with read-only commands and nothing else, and what it says must be a public host', { retry: 2 }, async () => {
+        world.codeRepo();
+        world.installCodex({ apis: [PETS_API], spec: NO_SERVER() });
+        world.writeRepo('.vercel/project.json', { projectId: 'prj_1', orgId: 'team_1' });
+        const log = path.join(world.bin, 'vercel-calls.jsonl');
+        fs.writeFileSync(path.join(world.bin, 'vercel'), [
+          `#!${process.execPath}`,
+          "const fs = require('fs');",
+          `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
+          "if (process.argv[2] === '--version') { console.log('68.2.0'); process.exit(0); }",
+          // A reserved name and a private address: neither may be used, or requested.
+          "console.log(JSON.stringify({ domains: [{ name: 'api.pets.example', verified: true }, { name: '10.0.0.7', verified: true }] }));",
+          '',
+        ].join('\n'));
+        fs.chmodSync(path.join(world.bin, 'vercel'), 0o755);
+
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.status).toBe(0);
+        const ran = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).join(' '));
+        expect(ran).toEqual(['--version', 'api /v9/projects/prj_1/domains?teamId=team_1 -X GET --raw']);
+        expect(res.lines).toContain('  No public base URL found in this repo, so none was recorded.');
+        expect(settings().apis[0].baseUrl).toBeNull();
+        // The repo was only read: the link file is as it was, and nothing new sits beside it.
+        expect(fs.readdirSync(path.join(world.repo, '.vercel'))).toEqual(['project.json']);
+      });
+
+      it('is not asked at all with RESTLESS_SKIP_PLATFORM_LOOKUP set', async () => {
+        world.codeRepo();
+        world.installCodex({ apis: [PETS_API], spec: NO_SERVER() });
+        world.writeRepo('.vercel/project.json', { projectId: 'prj_1', orgId: 'team_1' });
+        const log = path.join(world.bin, 'vercel-calls.jsonl');
+        fs.writeFileSync(path.join(world.bin, 'vercel'), `#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(log)}, 'ran\\n');\n`);
+        fs.chmodSync(path.join(world.bin, 'vercel'), 0o755);
+        const res = await world.run(['init:oas', TOKEN], { env: { RESTLESS_SKIP_PLATFORM_LOOKUP: '1' } });
+        expect(res.status).toBe(0);
+        expect(fs.existsSync(log)).toBe(false);
+      });
+    });
+
+    describe("when the server drops a doubled path from the uploaded spec's base URL", () => {
+      const DOUBLED = JSON.stringify({
+        openapi: '3.0.3',
+        info: { title: 'Pets', version: '1' },
+        servers: [{ url: 'https://api.pets.example/v2' }],
+        paths: { '/v2/pets': { get: { responses: { 200: { description: 'ok' } } } } },
+      });
+      const fixed = () => ({ status: 201, body: { ok: true, baseUrl: 'https://api.pets.example', baseUrlRemoved: '/v2', baseUrlOverlap: '' } });
+
+      it('brings a spec the CLI wrote into line, and says so', async () => {
+        world.codeRepo();
+        world.installCodex({ apis: [PETS_API], spec: DOUBLED });
+        world.routes.oas = fixed;
+        const res = await world.run(['init:oas', TOKEN, '--json']);
+        expect(res.status).toBe(0);
+        expect(res.stderr).toContain('Base URL is https://api.pets.example: dropped /v2 from servers[0].url in .restless/openapi.json, your endpoints already start with it.');
+        expect(written().servers).toEqual([{ url: 'https://api.pets.example' }]);
+        expect(settings().apis[0].baseUrl).toBe('https://api.pets.example');
+        expect(world.calls.find((c) => c.route === 'settings').body.settings.apis[0].baseUrl).toBe('https://api.pets.example');
+        expect(JSON.parse(res.stdout).baseUrl).toBe('https://api.pets.example');
+      });
+
+      it("warns about a spec the person wrote, and leaves their file exactly as it was", async () => {
+        world.mappedRepo();
+        world.writeRepo('docs/openapi.json', DOUBLED);
+        world.installCodex();
+        world.routes.oas = fixed;
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.status).toBe(0);
+        expect(res.lines).toContain('  ! servers[0].url in docs/openapi.json ends in /v2, and every endpoint already starts with /v2.');
+        expect(res.lines).toContain("  Your dashboard dropped the repeat and uses https://api.pets.example. We didn't edit your file: take /v2 off servers[0].url there.");
+        expect(fs.readFileSync(path.join(world.repo, 'docs/openapi.json'), 'utf8')).toBe(DOUBLED);
+        expect(res.lines.slice(-2)).toEqual(['Your API is in Restless', `${world.siteUrl}/api/pets`]);
+      });
+
+      it('says nothing, and changes nothing, when the reply is an older server\'s', async () => {
+        world.mappedRepo();
+        world.writeRepo('docs/openapi.json', DOUBLED);
+        world.installCodex();
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.status).toBe(0);
+        expect(res.stdout).not.toContain('ends in /v2');
+        expect(fs.readFileSync(path.join(world.repo, 'docs/openapi.json'), 'utf8')).toBe(DOUBLED);
+      });
     });
   });
 });

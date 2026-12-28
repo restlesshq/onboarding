@@ -4,9 +4,9 @@ import { execSync } from 'child_process';
 import { runAI, loadPrompt } from '../lib/ai.js';
 import { buildApiSourceBlock, buildSourceBlock } from '../lib/inline-source.js';
 import { mergeSpecs, planSpecGroups, countOperations as countMergedOperations } from '../lib/oas-merge.js';
-import { bold, dim, green, red, yellow, cyan, ask, askWithPreview, askYesNo, singleSelect, multiSelect } from '../lib/ui.js';
-import { guessBaseUrl } from '../lib/base-url.js';
-import { PLACEHOLDER_DOMAIN, settleGeneratedServers } from '../lib/spec-base-url.js';
+import { bold, dim, green, red, yellow, cyan, ask, askYesNo, singleSelect, multiSelect } from '../lib/ui.js';
+import { settleBaseUrl, droppedMountLine } from './find-base-url.js';
+import { PLACEHOLDER_DOMAIN, settleGeneratedServers, syncSpecBaseUrl } from '../lib/spec-base-url.js';
 import { apiDirKey, loadSettings, saveSettings, upsertApi, usablePrefix } from '../lib/settings.js';
 import * as telemetry from '../lib/telemetry.js';
 import { startStep } from '../lib/step-template.js';
@@ -698,6 +698,8 @@ async function finalizeApi({
   oasSource = null,
   unattended = false,
   skipTestCurl = false,
+  statedBaseUrl = null,
+  onPhase = null,
 }) {
   // Everything from here on is a question for the user, and a spinner must
   // never be up while we wait on one - it reads as "still working" next to a
@@ -742,49 +744,16 @@ async function finalizeApi({
 
   const firstEndpoint = endpoints?.[0]?.replace(/^(GET|POST|PUT|DELETE|PATCH)\s+/, '') || '/example';
 
-  // Look for the answer before asking for it. Deploy manifests, env
-  // templates, and the README usually already say where this API lives, and
-  // the base URL is the one thing in setup the user has to go look up.
+  // Look for the answer before asking for it: the spec's own servers, deploy
+  // config, env templates, docs, the hosting platform. The base URL is the
+  // one thing in setup the user would otherwise have to go and look up. See
+  // `lib/base-url-ladder.js` for what counts as sure enough to record.
   let oasDoc = null;
   try { if (finalOasFile) oasDoc = loadOas(path.join(rootDir, finalOasFile)); } catch {}
-  const apiDirAbs = path.resolve(packageDir, apiRootDir || '.');
-  const guess = guessBaseUrl({ dirs: [apiDirAbs, packageDir, rootDir], oas: oasDoc });
-  debug.log('generate-oas.base-url-guess', guess || { url: null });
-
-  let domain;
-  if (unattended) {
-    // Nobody to ask, so the guess is the answer, and the run says which
-    // default it took rather than echoing a prompt nobody was shown.
-    domain = (guess?.url || '').trim();
-    update({ sub: { 0: 'done' }, activeSub: 1, message: [
-      domain
-        ? `  Base URL: ${bold(domain)} ${dim(`(found in ${guess.source})`)}`
-        : `  ${dim('No public base URL found in this repo, so none was recorded.')}`,
-      `  ${dim(`Change it any time with npx ${CLI_NAME} update.`)}`,
-    ]});
-  } else {
-    update({ sub: { 0: 'done' }, activeSub: 1, message: [
-      `  ${bold("What's your API's base URL in production?")}`,
-      '',
-      guess
-        ? `  ${dim(`We found this in ${guess.source} - press enter to keep it, or edit it.`)}`
-        : `  ${dim(`So we know ${firstEndpoint} lives at <base-url>${firstEndpoint}.`)}`,
-    ]});
-    // The guess is prefilled into the line editor, not just accepted for them:
-    // backspace / arrows work, so a near-miss is a quick fix rather than a
-    // retype from scratch. The line underneath shows a real request URL built
-    // from whatever is currently typed, so a missing scheme or a stray
-    // trailing path is obvious before they hit enter.
-    domain = (await askWithPreview(`\n  ${cyan('❯')} `, {
-      defaultValue: guess?.url || '',
-      // What they typed stays solid; the example path is dim, since it's the
-      // illustrative half of the line.
-      preview: (value) => {
-        const base = value.trim().replace(/\/+$/, '');
-        return `  ${dim('Your requests:')} ${base || dim('<base-url>')}${dim(firstEndpoint)}`;
-      },
-    })).trim();
-  }
+  const { domain, search: baseUrlSearch } = await settleBaseUrl({
+    rootDir, packageDir, apiRootDir, oasDoc, stated: statedBaseUrl,
+    unattended, update, setSpinner, firstEndpoint, onPhase,
+  });
 
   // Replace placeholder domain in the AI-generated OAS file only when we
   // actually generated one (not when we're reusing a user's existing file).
@@ -804,6 +773,8 @@ async function finalizeApi({
   let testCurl = null;
   if (finalOasFile && !skipTestCurl) {
     update({ sub: { 0: 'done' }, activeSub: 1, message: [
+      // Said here because at a terminal the answer was typed, not printed.
+      ...(!unattended && droppedMountLine(baseUrlSearch) ? [droppedMountLine(baseUrlSearch), ''] : []),
       `  Picking a safe ${bold('GET')} endpoint to use as a demo endpoint.`,
     ]});
     setSpinner({ phase: 'Picking a test endpoint', detail: `Reading ${finalOasFile}` });
@@ -873,6 +844,7 @@ async function finalizeApi({
     detectedFramework: framework || null,
     apiRootDir,
     domain,
+    baseUrlSearch,
     api: { name, rootDir: apiRootDir, oasFile: finalOasFile || null },
   };
 }
@@ -1262,6 +1234,31 @@ function shapeFromRemembered(api) {
 }
 
 /**
+ * An API that is already mapped, but with no base URL on record (or with one
+ * now being given): find it the way a first run would, and record it. In the
+ * spec too when the spec is ours; someone's own file is left as it is.
+ */
+async function rememberedWithBaseUrl(api, { rootDir, packageDir, update, setSpinner, stated, onPhase }) {
+  const shape = shapeFromRemembered(api);
+  let oasDoc = null;
+  try { oasDoc = loadOas(path.join(rootDir, api.oasFile)); } catch {}
+  const { domain, search } = await settleBaseUrl({
+    rootDir, packageDir, apiRootDir: api.rootDir || '.', oasDoc, stated,
+    unattended: true, update, setSpinner, onPhase,
+  });
+  if (domain) {
+    const settings = loadSettings(rootDir);
+    const entry = (settings.apis || []).find((a) => apiDirKey(a.rootDir) === apiDirKey(api.rootDir));
+    if (entry) {
+      entry.baseUrl = domain;
+      saveSettings(rootDir, settings);
+      try { syncSpecBaseUrl({ rootDir, apiEntry: entry, baseUrl: domain }); } catch {}
+    }
+  }
+  return { ...shape, domain: domain || null, baseUrlSearch: search };
+}
+
+/**
  * `confirmRememberedOas` with nobody to ask: the API in `apiDir` when one was
  * named, otherwise the first. Null sends the caller on to the scan, which is
  * what naming a directory nothing is mapped under should do.
@@ -1536,11 +1533,14 @@ export async function generateOasWithAi({
  *   apiDir       - which API to set up when the repo has several (`--api`).
  *   skipTestCurl - don't pick a test endpoint; only the SDK test step uses it.
  *   onPhase      - told as the work moves on: 'looking', 'found', 'writing',
- *                  'checking'. Phase names only, never anything from the code.
+ *                  'checking', 'base-url'. Phase names only, never anything
+ *                  from the code.
+ *   baseUrl      - the production base URL, when the caller was given it
+ *                  (`--base-url`). Recorded without a search.
  */
 export default async function generateOas({
   packageDir, rootDir, update, setSpinner, aiTool = 'Claude Code',
-  unattended = false, apiDir = null, skipTestCurl = false, onPhase = null,
+  unattended = false, apiDir = null, skipTestCurl = false, onPhase = null, baseUrl = null,
 }) {
   // Work out what this step is about BEFORE drawing anything. On a re-run the
   // answer is "you already have a spec", and the generic explainer would be
@@ -1581,6 +1581,9 @@ export default async function generateOas({
         `  ${green('✓')} Using ${bold(chosen.api.name)}: ${bold(chosen.api.oasFile)} ${dim(`(${chosen.endpoints} endpoint${chosen.endpoints === 1 ? '' : 's'})`)}.`,
       ]});
       debug.log('generate-oas.reused', { oasFile: chosen.api.oasFile, endpoints: chosen.endpoints });
+      if (unattended && (baseUrl || !chosen.api.baseUrl)) {
+        return await rememberedWithBaseUrl(chosen.api, { rootDir, packageDir, update, setSpinner, stated: baseUrl, onPhase });
+      }
       return shapeFromRemembered(chosen.api);
     }
   }
@@ -1991,6 +1994,8 @@ export default async function generateOas({
     oasSource,
     unattended,
     skipTestCurl,
+    statedBaseUrl: baseUrl,
+    onPhase,
   });
 }
 

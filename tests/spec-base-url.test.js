@@ -4,7 +4,9 @@ import os from 'os';
 import path from 'path';
 import { setGitRoot } from '../lib/pathGuard.js';
 import { loadSettings, saveSettings } from '../lib/settings.js';
-import { syncSpecBaseUrl, settleGeneratedServers, PLACEHOLDER_DOMAIN } from '../lib/spec-base-url.js';
+import {
+  syncSpecBaseUrl, settleGeneratedServers, PLACEHOLDER_DOMAIN, applyStoredOverlap, describeBaseUrlFix, describeBaseUrlOverlap,
+} from '../lib/spec-base-url.js';
 import { OAS_SOURCE_KINDS, oasSourceFacets } from '../lib/oas-source.js';
 
 vi.mock('../lib/cli-token.js', () => ({
@@ -245,5 +247,89 @@ describe('settleGeneratedServers', () => {
     writeSpec(STAGED, spec([{ url: OLD }]));
     settleGeneratedServers(path.join(tmp, STAGED), NEW);
     expect(readSpec(STAGED).servers[0].url).toBe(OLD);
+  });
+});
+
+/**
+ * The server takes a doubled path off `servers[0].url` when a setup upload
+ * arrives, and says so in its reply. The file on disk follows, if it is ours.
+ */
+describe('applyStoredOverlap', () => {
+  const doubled = () => ({
+    openapi: '3.0.0', info: { title: 'L', version: '1' },
+    servers: [{ url: 'https://{tenant}.Larkspur.dev/api/', description: 'Production', variables: { tenant: { default: 'app' } } }, { url: 'https://staging.larkspur.dev/api' }],
+    paths: { '/api/pets': { get: {} } },
+  });
+
+  it('cuts the repeat from the text as written, in a spec we wrote, and touches only the first server', () => {
+    writeSpec(MANAGED, doubled());
+    const res = applyStoredOverlap({ rootDir: tmp, apiEntry: { oasFile: MANAGED, oasSource: { kind: 'ai' } }, removed: '/api' });
+    expect(res).toEqual({ outcome: 'rewritten', oasFile: MANAGED, removed: '/api', url: 'https://{tenant}.Larkspur.dev' });
+    // The host's spelling, its `{variable}` and the rest of the entry stay.
+    expect(readSpec(MANAGED).servers).toEqual([
+      { url: 'https://{tenant}.Larkspur.dev', description: 'Production', variables: { tenant: { default: 'app' } } },
+      { url: 'https://staging.larkspur.dev/api' },
+    ]);
+  });
+
+  it("never edits a spec the developer maintains, in their own file or copied into ours", () => {
+    writeSpec('docs/openapi.json', doubled());
+    const before = fs.readFileSync(path.join(tmp, 'docs/openapi.json'), 'utf8');
+    expect(applyStoredOverlap({ rootDir: tmp, apiEntry: { oasFile: 'docs/openapi.json', oasSource: { kind: 'found' } }, removed: '/api' }))
+      .toEqual({ outcome: 'not-ours', oasFile: 'docs/openapi.json', removed: '/api' });
+    expect(fs.readFileSync(path.join(tmp, 'docs/openapi.json'), 'utf8')).toBe(before);
+
+    const notOurs = OAS_SOURCE_KINDS.filter((kind) => !oasSourceFacets(kind).ownsServers);
+    expect(notOurs.length).toBeGreaterThan(0);
+    for (const kind of notOurs) {
+      writeSpec(MANAGED, doubled());
+      const managedBefore = fs.readFileSync(path.join(tmp, MANAGED), 'utf8');
+      expect(applyStoredOverlap({ rootDir: tmp, apiEntry: { oasFile: MANAGED, oasSource: { kind } }, removed: '/api' }).outcome).toBe('not-ours');
+      expect(fs.readFileSync(path.join(tmp, MANAGED), 'utf8')).toBe(managedBefore);
+    }
+  });
+
+  it('does nothing when there is nothing to cut', () => {
+    writeSpec(MANAGED, spec([{ url: 'https://larkspur.dev' }]));
+    const entry = { oasFile: MANAGED, oasSource: { kind: 'ai' } };
+    const before = fs.readFileSync(path.join(tmp, MANAGED), 'utf8');
+    for (const removed of ['', null, undefined, 42, '/api']) {
+      expect(applyStoredOverlap({ rootDir: tmp, apiEntry: entry, removed })).toEqual({ outcome: 'none' });
+    }
+    expect(applyStoredOverlap({ rootDir: tmp, apiEntry: {}, removed: '/api' })).toEqual({ outcome: 'none' });
+    writeSpec(MANAGED, { openapi: '3.0.0', paths: {} });
+    expect(applyStoredOverlap({ rootDir: tmp, apiEntry: entry, removed: '/api' })).toEqual({ outcome: 'none' });
+    writeSpec(MANAGED, spec([{ url: 'https://larkspur.dev' }]));
+    expect(fs.readFileSync(path.join(tmp, MANAGED), 'utf8')).toBe(before);
+  });
+
+  it('reports a spec of ours it cannot read, and leaves it', () => {
+    fs.mkdirSync(path.join(tmp, '.restless'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, MANAGED), 'openapi: 3.0.0\n');
+    expect(applyStoredOverlap({ rootDir: tmp, apiEntry: { oasFile: MANAGED, oasSource: { kind: 'ai' } }, removed: '/api' }))
+      .toEqual({ outcome: 'unreadable', oasFile: MANAGED, removed: '/api' });
+    expect(fs.readFileSync(path.join(tmp, MANAGED), 'utf8')).toBe('openapi: 3.0.0\n');
+  });
+
+  it('says what happened: a fix in our file, or a warning about theirs that changes nothing', () => {
+    const strip = (lines) => lines.map((l) => l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''));
+    expect(strip(describeBaseUrlFix({ outcome: 'rewritten', oasFile: MANAGED, removed: '/api', url: 'https://larkspur.dev' }))).toEqual([
+      '  ✓ Base URL is https://larkspur.dev: dropped /api from servers[0].url in .restless/openapi.json, your endpoints already start with it.',
+    ]);
+    expect(strip(describeBaseUrlFix({ outcome: 'not-ours', oasFile: 'docs/openapi.json', removed: '/api', baseUrl: 'https://larkspur.dev' }))).toEqual([
+      '  ! servers[0].url in docs/openapi.json ends in /api, and every endpoint already starts with /api.',
+      "  Your dashboard dropped the repeat and uses https://larkspur.dev. We didn't edit your file: take /api off servers[0].url there.",
+    ]);
+    expect(describeBaseUrlFix(undefined)).toEqual([]);
+    expect(describeBaseUrlFix({ outcome: 'none' })).toEqual([]);
+  });
+
+  it('warns about a doubled path an ordinary push left in place, and only when the server names one', () => {
+    const strip = (lines) => lines.map((l) => l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''));
+    expect(strip(describeBaseUrlOverlap('/api', 'docs/openapi.json'))).toEqual([
+      '  ! servers[0].url in docs/openapi.json ends in /api, and every endpoint already starts with /api.',
+      "  Requests would go to /api/api/... Nothing was changed: take /api off servers[0].url if that's not what you mean.",
+    ]);
+    for (const none of ['', undefined, null, 7]) expect(describeBaseUrlOverlap(none, 'x')).toEqual([]);
   });
 });
