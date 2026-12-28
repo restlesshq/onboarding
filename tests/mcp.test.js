@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { CLI, createWorld, plain, TOKEN } from './helpers/onboarding-stub.js';
 import { MCP_NAME, MCP_URL, planFor, mcpPlaybookStep } from '../lib/mcp.js';
+import { readFlag } from '../lib/args.js';
 
 // Every case starts the real CLI at least once.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -334,6 +335,19 @@ describe('the Restless MCP server', () => {
         expect(res.stderr).toContain('✓ Added to Claude Code.');
       });
 
+      it('keeps --scope out of the command it suggests for an agent that has no scopes', async () => {
+        installClaude();
+        installCodex();
+        const res = await unattended(['mcp', '--scope', 'local', '--json']);
+        const { confirm } = JSON.parse(res.stdout);
+        expect(confirm).toEqual(['npx restless mcp --agent claude --scope local --yes', 'npx restless mcp --agent codex --yes']);
+        expect(res.stderr).toContain('npx restless mcp --agent codex --yes');
+        // And the one it suggests is one it accepts.
+        const ran = await unattended(confirm[1].split(' ').slice(2));
+        expect(ran.status).toBe(0);
+        expect(writes('codex')).toEqual([CODEX_ADD]);
+      });
+
       it('wants --agent with --yes when there is more than one to choose from', async () => {
         installClaude();
         installCodex();
@@ -377,6 +391,14 @@ describe('the Restless MCP server', () => {
         const missing = await unattended(['mcp', '--agent', 'codex', '--yes']);
         expect(missing.status).toBe(1);
         expect(missing.stdout).toContain("Codex isn't installed here (no `codex` on your PATH). Nothing changed.");
+        expect(calls('claude')).toEqual([]);
+      });
+
+      it('reads --agent=<name> as naming the agent, never as "any agent here"', async () => {
+        installClaude();
+        const res = await unattended(['mcp', '--agent=codex', '--yes']);
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain("Codex isn't installed here");
         expect(calls('claude')).toEqual([]);
       });
 
@@ -822,5 +844,22 @@ describe('mcp --agent is not the agent driving the run', () => {
     const env = await load(['key', '--agent', 'cursor']);
     expect(env.detectAgent()).toBe('cursor');
     expect(env.isInteractive()).toBe(false);
+  });
+});
+
+describe('readFlag', () => {
+  it('takes --flag=value as well as --flag value', () => {
+    expect(readFlag(['mcp', '--agent=codex'], '--agent')).toEqual({ present: true, value: 'codex' });
+    expect(readFlag(['mcp', '--agent', 'codex'], '--agent')).toEqual({ present: true, value: 'codex' });
+    expect(readFlag(['--url=https://x.example/?a=b'], '--url')).toEqual({ present: true, value: 'https://x.example/?a=b' });
+  });
+
+  it('reports a flag with nothing after the = as present and empty', () => {
+    expect(readFlag(['--agent='], '--agent')).toEqual({ present: true, value: null });
+    expect(readFlag(['--agent', '--yes'], '--agent')).toEqual({ present: true, value: null });
+  });
+
+  it('does not mistake a longer flag for this one', () => {
+    expect(readFlag(['--agents=codex', '--agent-name', 'x'], '--agent')).toEqual({ present: false, value: null });
   });
 });

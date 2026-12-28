@@ -24,7 +24,7 @@ import generateOas from './generate-oas.js';
 import { provisionProjectKey } from './prepare-account.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
-import { mcpHintLine, mcpJsonHint } from '../lib/mcp.js';
+import { mcpHintLine, mcpJsonHint } from './mcp.js';
 
 /**
  * `restless init:oas <token>`: get this repo's OpenAPI file into Restless,

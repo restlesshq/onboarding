@@ -2,15 +2,12 @@ import { spawn } from 'child_process';
 import { bold, dim, green, red, cyan, yellow, askYesNo } from '../lib/ui.js';
 import { CLI_NAME } from '../lib/config.js';
 import { isInteractive } from '../lib/env.js';
+import { readFlag } from '../lib/args.js';
 import { spawnSpec } from '../lib/portable-exec.js';
 import { loadConfig, updateConfig } from '../lib/user-config.js';
 import {
   MCP_URL, MCP_NAME, MCP_AGENTS, CLAUDE_SCOPES, WHAT_IT_DOES, accessLines, planFor, detectedAgents,
 } from '../lib/mcp.js';
-
-// For `bin/restless.js`, which gets everything about this from one import:
-// that file is held to a few hundred bytes of growth per change.
-export { mcpJsonHint } from '../lib/mcp.js';
 import * as debug from '../lib/debug.js';
 
 /**
@@ -71,14 +68,29 @@ export function mcpUsage(cli = CLI_NAME) {
   ].join('\n');
 }
 
-/** `--flag value` or `--flag=value`. `present` without a value is a mistake worth naming. */
-function flag(argv, name) {
-  const eq = argv.find((a) => a.startsWith(`${name}=`));
-  if (eq) return { present: true, value: eq.slice(name.length + 1) || null };
-  const i = argv.indexOf(name);
-  if (i === -1) return { present: false, value: null };
-  const next = argv[i + 1];
-  return { present: true, value: next && !next.startsWith('-') ? next : null };
+/**
+ * The field a `--json` result carries so a coding agent learns the command
+ * exists. It names the command without `--yes` on purpose: run as printed, by
+ * an agent, it changes nothing and lists what it would do.
+ */
+export function mcpJsonHint(cli = CLI_NAME) {
+  return {
+    mcp: {
+      command: `npx ${cli} ${COMMAND}`,
+      note: "Optional. Adds the Restless MCP server to the user's coding agent, which changes that agent's settings. Ask the user first; it changes nothing without --yes.",
+    },
+  };
+}
+
+/** `init:oas`'s one line. It names the command and promises nothing happens unasked. */
+export function mcpHintLine(cli = CLI_NAME) {
+  return `Optional: npx ${cli} ${COMMAND} adds the Restless MCP server to your coding agent. It asks first and changes nothing without a yes.`;
+}
+
+/** The command that adds it to one agent with the yes given. `--scope` is Claude Code's alone. */
+function confirmCommand(agent, scope) {
+  const scoped = agent === 'claude' && scope !== 'user' ? ` --scope ${scope}` : '';
+  return `npx ${CLI_NAME} ${COMMAND} --agent ${agent}${scoped} --yes`;
 }
 
 // How long an agent's own command may take. Adding is a file write. Codex's
@@ -306,8 +318,8 @@ export async function runMcp({ argv = process.argv.slice(3), cwd = process.cwd()
     return 1;
   };
 
-  const agentFlag = flag(argv, '--agent');
-  const scopeFlag = flag(argv, '--scope');
+  const agentFlag = readFlag(argv, '--agent');
+  const scopeFlag = readFlag(argv, '--scope');
   if (agentFlag.present && !MCP_AGENTS.includes(agentFlag.value)) {
     return refuse(`--agent takes one of: ${MCP_AGENTS.join(', ')}.`);
   }
@@ -346,7 +358,7 @@ export async function runMcp({ argv = process.argv.slice(3), cwd = process.cwd()
       if (agreed === null) {
         outcome = { status: 'needs-confirmation' };
         say(`  Nothing was changed: adding it needs a yes. To add it:`);
-        say(`    ${cyan(`npx ${CLI_NAME} ${COMMAND} --agent ${target.agent}${scope === 'user' ? '' : ` --scope ${scope}`} --yes`)}`);
+        say(`    ${cyan(confirmCommand(target.agent, scope))}`);
       } else if (!agreed) {
         outcome = { status: 'declined' };
         say(`  ${dim('Not added. Nothing was changed.')}`);
@@ -373,7 +385,7 @@ export async function runMcp({ argv = process.argv.slice(3), cwd = process.cwd()
     url: MCP_URL,
     ...(pending.length && {
       error: 'confirmation_required',
-      confirm: pending.map((r) => `npx ${CLI_NAME} ${COMMAND} --agent ${r.agent}${scope === 'user' ? '' : ` --scope ${scope}`} --yes`),
+      confirm: pending.map((r) => confirmCommand(r.agent, scope)),
     }),
     agents: rows,
   });

@@ -12,7 +12,7 @@ import {
   sessionTokenFromArgv, hasMangledInitToken, readByAgent, AGENT_NEW_COMMAND, fallbackReason,
   endpointFraction, claimThroughSession, OWNED_LINE, fetchAccountLabel, labelDomain,
 } from '../lib/onboarding-session.js';
-import { mcpJsonHint } from '../lib/mcp.js';
+import { mcpJsonHint } from './mcp.js';
 import * as debug from '../lib/debug.js';
 
 /**
