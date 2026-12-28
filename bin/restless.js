@@ -56,8 +56,7 @@ import { isInitCli, runInitCli } from '../steps/init-cli.js';
 import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
 import { secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
-import { runMcp, offerMcp } from '../steps/mcp.js';
-import { mcpJsonHint } from '../lib/mcp.js';
+import { runMcp, offerMcp, mcpJsonHint } from '../steps/mcp.js';
 import {
   openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed, initTokenOrExit,
   welcomeNotes,
@@ -655,9 +654,6 @@ if (command === '--version' || command === '-v' || command === 'version') {
   const code = await runInitEvents();
   await debug.flushAndExit(code);
 } else if (command === 'mcp') {
-  // ── npx restless mcp ───────────────────────────────────────────────────
-  // Adds the Restless MCP server to a coding agent, after a yes. Everything
-  // lives in `steps/mcp.js`.
   await debug.flushAndExit(await runMcp());
 } else if (isInitOas(process.argv)) {
   // ── npx restless init:oas <token> (also `init oas`) ────────────────────
@@ -1338,10 +1334,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   setupInProgress = false;
 
-  // Setup is done and the project has an owner: the one moment `init` asks
-  // about the MCP server. Only ever of a person at a terminal, and before the
-  // done lines, which stay last.
-  if (account?.slug && !debug.unfinishedReasons().length) await offerMcp({ agent: setupAgent });
+  await offerMcp({ agent: setupAgent, account });
 
   // A slug means the project has an owner, whether the session claimed it or
   // the claim-link fallback did.

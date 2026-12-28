@@ -498,7 +498,10 @@ describe('the Restless MCP server', () => {
     // a pipe, which keeps Node alive once a prompt has read from it. On a real
     // terminal the process ends by itself (checked by hand through a pty).
     const OFFER = `import { offerMcp } from ${JSON.stringify(path.join(ROOT, 'steps', 'mcp.js'))};
-      console.log('OUTCOME ' + await offerMcp({ agent: process.env.OFFER_TO }));
+      import { markUnfinished } from ${JSON.stringify(path.join(ROOT, 'lib', 'debug.js'))};
+      if (process.env.OFFER_UNFINISHED) markUnfinished('the test request never arrived');
+      const account = process.env.OFFER_UNCLAIMED ? { apiKey: 'k' } : { apiKey: 'k', slug: 'pets' };
+      console.log('OUTCOME ' + await offerMcp({ agent: process.env.OFFER_TO, account }));
       process.exit(0);`;
     const offer = (agent, { env = {}, ...options } = {}) => terminal(['--input-type=module', '-e', OFFER], { ...options, env: { OFFER_TO: agent, ...env } });
 
@@ -578,6 +581,15 @@ describe('the Restless MCP server', () => {
       });
     }
 
+    it('says nothing when setup did not finish: no owner yet, or a step left undone', async () => {
+      installClaude();
+      for (const env of [{ OFFER_UNCLAIMED: '1' }, { OFFER_UNFINISHED: '1' }]) {
+        const res = await offer('claude', { env });
+        expect(res.stdout.trim()).toBe('OUTCOME skipped');
+      }
+      expect(calls('claude')).toEqual([]);
+    });
+
     it('reports a failed add and carries on: setup does not fail with it', async () => {
       installClaude({ addFails: 'Error: could not write the config file' });
       const res = await offer('claude', { answers: ['y'] });
@@ -590,7 +602,7 @@ describe('the Restless MCP server', () => {
 
     it('is asked after setup, before the done lines, and init has no flag that answers it', () => {
       const bin = fs.readFileSync(CLI, 'utf8');
-      const asked = bin.indexOf('await offerMcp({ agent: setupAgent })');
+      const asked = bin.indexOf('await offerMcp({ agent: setupAgent, account })');
       expect(asked).toBeGreaterThan(bin.indexOf('const account = await setupAccount('));
       expect(asked).toBeLessThan(bin.indexOf('printDone(account.slug)'));
       // The dashboard's copied command can never carry a yes.

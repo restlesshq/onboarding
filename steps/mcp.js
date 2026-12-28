@@ -7,6 +7,10 @@ import { loadConfig, updateConfig } from '../lib/user-config.js';
 import {
   MCP_URL, MCP_NAME, MCP_AGENTS, CLAUDE_SCOPES, WHAT_IT_DOES, accessLines, planFor, detectedAgents,
 } from '../lib/mcp.js';
+
+// For `bin/restless.js`, which gets everything about this from one import:
+// that file is held to a few hundred bytes of growth per change.
+export { mcpJsonHint } from '../lib/mcp.js';
 import * as debug from '../lib/debug.js';
 
 /**
@@ -379,17 +383,22 @@ export async function runMcp({ argv = process.argv.slice(3), cwd = process.cwd()
 /**
  * The question at the end of a guided `init`: asked once, after setup is
  * done, of a person at a terminal, about the agent that just did the setup.
+ * `init` calls this after its last step and before its done lines, which
+ * stay last; `account` is what that step resolved to.
  *
- * Says nothing at all when there is nobody to ask (a coding agent, CI, a
- * pipe), when the server is already there, when its name is taken, or when
- * this machine has answered No before. Never fails the setup it follows: a
- * failed add is said and left there.
+ * Says nothing at all when setup didn't get all the way there (no owner for
+ * the project, or anything left unfinished: that person has a problem to
+ * solve, not an extra to consider), when there is nobody to ask (a coding
+ * agent, CI, a pipe), when the server is already there, when its name is
+ * taken, or when this machine has answered No before. Never fails the setup
+ * it follows: a failed add is said and left there.
  *
  * Resolves to what happened, for the debug log and the tests.
  */
-export async function offerMcp({ agent, cwd = process.cwd(), env = process.env } = {}) {
+export async function offerMcp({ agent, account, cwd = process.cwd(), env = process.env } = {}) {
   let outcome = 'skipped';
   try {
+    if (!account?.slug || debug.unfinishedReasons().length) return outcome;
     if (!isInteractive()) return outcome;
     if (loadConfig().mcp?.declined) return outcome;
     const target = planFor(agent, { cwd, env });
