@@ -557,21 +557,25 @@ works in it; that only happens when you pass it.
 | `--scope <user\|local\|project>` | Claude Code only. `user` is the default |
 | `--json` | One JSON result on stdout. It never asks, so without `--yes` it lists what would change and changes nothing |
 
-**Where else you'll hear about it.** Each of these mentions it once:
+**Where else you'll hear about it.** It is never part of setup. Setup finishes
+first, done lines and all, and is complete without it. Then, once:
 
-- **`npx restless init`, at a terminal.** When setup is finished it asks the
-  same question, about the agent that did the setup. If you say no, that is
-  remembered in `~/.restless/config.json` and `init` doesn't ask again on this
-  machine. `npx restless mcp` still works whenever you want it. It doesn't ask
-  if the server is already there.
+- **`npx restless init`, at a terminal.** After setup is finished, and after
+  its last lines, it asks the same question, about the agent that did the
+  setup. If you say no, that is remembered in `~/.restless/config.json` and
+  `init` doesn't ask again on this machine. `npx restless mcp` still works
+  whenever you want it. It doesn't ask if the server is already there, or if
+  setup didn't finish.
 - **Inside a coding agent.** The CLI can't ask you anything there, so it never
-  adds the server. The instructions it prints end with an optional step telling
-  your agent to ask you, to say which file changes, and to run `npx restless mcp
-  --agent <name> --yes` only if you say yes.
-- **`npx restless init:oas`.** One line naming the command. It runs nothing.
-  With `--json`, it and `npx restless login --json` name the command in an `mcp`
-  field instead.
-- **In CI**, or anywhere else with nobody to ask: nothing is said or done.
+  adds the server. After the done lines, `npx restless login` and `npx restless
+  init:oas` print two more lines, on stderr, naming it as an optional next
+  step and telling the agent to mention it to you once and add it only if you
+  say yes. The instructions `init` prints say the same, below the steps and
+  the rules: mention it once setup is done, say which file a yes changes, and
+  run `npx restless mcp --agent <name> --yes` only on a yes. With `--json`,
+  `init:oas` and `login` name the command in an `mcp` field instead.
+- **In CI**, or when the agent running it already has the server: nothing is
+  said or done.
 
 There is no flag on `init` that adds it, so a command copied from your
 dashboard can't either.

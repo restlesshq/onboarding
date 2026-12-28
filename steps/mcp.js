@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import { bold, dim, green, red, cyan, yellow, askYesNo } from '../lib/ui.js';
 import { CLI_NAME } from '../lib/config.js';
-import { isInteractive } from '../lib/env.js';
+import { isInteractive, isAgent, detectAgent } from '../lib/env.js';
 import { readFlag } from '../lib/args.js';
 import { spawnSpec } from '../lib/portable-exec.js';
 import { loadConfig, updateConfig } from '../lib/user-config.js';
@@ -26,8 +26,10 @@ import * as debug from '../lib/debug.js';
  *     settings file itself. Cursor has no such command, so Cursor gets steps.
  *   - An entry that is already there is left alone: found by URL under any
  *     name, and never replaced under ours.
- *   - `init` asks once, at the very end, and a No is remembered for this
- *     machine so it is not asked again.
+ *   - It is never a setup step. Setup finishes first, done lines and all,
+ *     and is a complete success without it. `init` then asks once, and a No
+ *     is remembered for this machine so it is not asked again. A coding
+ *     agent is told about it as a possible next step, after the done lines.
  *
  * WHY `--scope user` FOR CLAUDE CODE. Its default, `local`, keeps the entry to
  * one project directory, which sounds like the smaller change. But the server
@@ -82,9 +84,43 @@ export function mcpJsonHint(cli = CLI_NAME) {
   };
 }
 
-/** `init:oas`'s one line. It names the command and promises nothing happens unasked. */
-export function mcpHintLine(cli = CLI_NAME) {
-  return `Optional: npx ${cli} ${COMMAND} adds the Restless MCP server to your coding agent. It asks first and changes nothing without a yes.`;
+/**
+ * The possible next step, as the two lines a run prints AFTER it is done:
+ * what the server is for and the exact command, then what to do with that.
+ *
+ * To a coding agent the second line is an instruction: setup is already
+ * complete, mention this once, run nothing without a yes. The command it
+ * names is safe for an agent to run as printed, since without `--yes` and
+ * with nobody at a terminal it only lists what it would change.
+ */
+export function mcpNextStepLines({ cli = CLI_NAME, forAgent = true } = {}) {
+  return [
+    `Optional next step: the Restless MCP server lets your coding agent work with this API from now on (its docs and request logs). To add it: npx ${cli} ${COMMAND}`,
+    forAgent
+      ? 'If you are a coding agent: setup is complete without this. Mention it to your user once, as something they can do next, and add it only if they say yes. That command changes nothing as printed: it lists what it would change.'
+      : 'It shows the command it will run and the file that changes, and asks before it changes anything.',
+  ];
+}
+
+/**
+ * Print those lines, after a run's done lines, when nobody is at a terminal
+ * to be asked. On stderr: the done line and the project's URL stay the last
+ * two lines of stdout, which is what a coding agent is told to look for.
+ *
+ * Silent in CI, where there is no coding agent to add it to, and when the
+ * agent running this already has the server.
+ */
+export function mcpNextStep({ cwd = process.cwd(), env = process.env } = {}) {
+  try {
+    if (env.CI) return false;
+    const agent = detectAgent();
+    if ((agent === 'claude' || agent === 'codex') && planFor(agent, { cwd, env }).status === 'configured') return false;
+    const forAgent = isAgent() || !process.stdout.isTTY;
+    process.stderr.write(`\n${mcpNextStepLines({ forAgent }).join('\n')}\n`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The command that adds it to one agent with the yes given. `--scope` is Claude Code's alone. */
@@ -395,15 +431,16 @@ export async function runMcp({ argv = process.argv.slice(3), cwd = process.cwd()
 /**
  * The question at the end of a guided `init`: asked once, after setup is
  * done, of a person at a terminal, about the agent that just did the setup.
- * `init` calls this after its last step and before its done lines, which
- * stay last; `account` is what that step resolved to.
+ * `init` calls this last of all, after its done lines; `account` is what its
+ * final step resolved to.
  *
  * Says nothing at all when setup didn't get all the way there (no owner for
  * the project, or anything left unfinished: that person has a problem to
- * solve, not an extra to consider), when there is nobody to ask (a coding
- * agent, CI, a pipe), when the server is already there, when its name is
- * taken, or when this machine has answered No before. Never fails the setup
- * it follows: a failed add is said and left there.
+ * solve, not an extra to consider), when the server is already there, when
+ * its name is taken, or when this machine has answered No before. With
+ * nobody to ask it never adds anything: a coding agent is told about the
+ * next step (`mcpNextStep`), and CI is told nothing. Never fails the setup it
+ * follows: a failed add is said and left there.
  *
  * Resolves to what happened, for the debug log and the tests.
  */
@@ -411,7 +448,12 @@ export async function offerMcp({ agent, account, cwd = process.cwd(), env = proc
   let outcome = 'skipped';
   try {
     if (!account?.slug || debug.unfinishedReasons().length) return outcome;
-    if (!isInteractive()) return outcome;
+    if (!isInteractive()) {
+      // Nobody to ask. A coding agent gets the next step to pass on; a
+      // pipeline gets nothing.
+      if (isAgent()) mcpNextStep({ cwd, env });
+      return outcome;
+    }
     if (loadConfig().mcp?.declined) return outcome;
     const target = planFor(agent, { cwd, env });
     if (target.status !== 'ready') return outcome;

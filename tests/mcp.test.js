@@ -18,6 +18,19 @@ const CLAUDE_ADD_LINE = `claude mcp add --transport http --scope user ${MCP_NAME
 const CODEX_ADD = ['mcp', 'add', MCP_NAME, '--url', MCP_URL];
 const CODEX_ADD_LINE = `codex mcp add ${MCP_NAME} --url ${MCP_URL}`;
 
+// What a run with nobody at the terminal prints after its done lines.
+const NEXT_STEP = [
+  'Optional next step: the Restless MCP server lets your coding agent work with this API from now on (its docs and request logs). To add it: npx restless mcp',
+  'If you are a coding agent: setup is complete without this. Mention it to your user once, as something they can do next, and add it only if they say yes. That command changes nothing as printed: it lists what it would change.',
+];
+
+const OAS = JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'Pets', version: '1' },
+  servers: [{ url: 'https://api.pets.example' }],
+  paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } },
+});
+
 // A `claude` that behaves like the real one where it matters here (checked
 // against Claude Code 2.1.358 with a throwaway HOME): `mcp add` writes
 // `.claude.json`, refuses a name its scope already has, and exits 1 saying so.
@@ -588,20 +601,30 @@ describe('the Restless MCP server', () => {
       expect(calls('claude')).toEqual([]);
     });
 
-    for (const [name, env] of [
-      ['under a coding agent', { RESTLESS_INTERACTIVE: '', CLAUDECODE: '1' }],
-      ['in CI', { RESTLESS_INTERACTIVE: '', CI: 'true' }],
-      ['with no terminal', { RESTLESS_INTERACTIVE: '' }],
-      ['when told to be non-interactive', { RESTLESS_INTERACTIVE: '', RESTLESS_NONINTERACTIVE: '1' }],
+    // Nobody to ask. Nothing is ever added, and stdout stays as it was. A
+    // coding agent is told about the next step on stderr; a pipeline is not.
+    for (const [name, env, told] of [
+      ['under a coding agent', { RESTLESS_INTERACTIVE: '', CLAUDECODE: '1' }, true],
+      ['with no terminal', { RESTLESS_INTERACTIVE: '' }, true],
+      ['when told to be non-interactive', { RESTLESS_INTERACTIVE: '', RESTLESS_NONINTERACTIVE: '1' }, true],
+      ['in CI', { RESTLESS_INTERACTIVE: '', CI: 'true' }, false],
     ]) {
-      it(`says nothing and runs nothing ${name}`, async () => {
+      it(`runs nothing ${name}, and ${told ? 'names the next step on stderr' : 'says nothing'}`, async () => {
         installClaude();
         const res = await offer('claude', { env });
         expect(res.stdout.trim()).toBe('OUTCOME skipped');
+        expect(res.stderr.trim()).toBe(told ? NEXT_STEP.join('\n') : '');
         expect(calls('claude')).toEqual([]);
         expect(userConfig().mcp).toBeUndefined();
       });
     }
+
+    it('does not name the next step to an agent that already has the server', async () => {
+      installClaude();
+      writeClaudeJson({ mcpServers: { 'restless-docs': { type: 'http', url: MCP_URL } } });
+      const res = await offer('claude', { env: { RESTLESS_INTERACTIVE: '', CLAUDECODE: '1' } });
+      expect(res.stderr.trim()).toBe('');
+    });
 
     it('says nothing when setup did not finish: no owner yet, or a step left undone', async () => {
       installClaude();
@@ -622,11 +645,13 @@ describe('the Restless MCP server', () => {
       expect(res.stdout).toContain('OUTCOME failed');
     });
 
-    it('is asked after setup, before the done lines, and init has no flag that answers it', () => {
+    it('is the last thing init does, after its done lines, and init has no flag that answers it', () => {
       const bin = fs.readFileSync(CLI, 'utf8');
       const asked = bin.indexOf('await offerMcp({ agent: setupAgent, account })');
       expect(asked).toBeGreaterThan(bin.indexOf('const account = await setupAccount('));
-      expect(asked).toBeLessThan(bin.indexOf('printDone(account.slug)'));
+      expect(asked).toBeGreaterThan(bin.indexOf('printDone(account.slug)'));
+      // Nothing of setup comes after it: the next thing in the file is another command.
+      expect(bin.slice(asked).split('\n').slice(1, 3).join('\n').trim()).toMatch(/^\} else if \(command === 'guide'\)/);
       // The dashboard's copied command can never carry a yes.
       for (const file of ['bin/restless.js', 'steps/init-token.js', 'steps/init-oas.js', 'lib/onboarding-session.js']) {
         expect(fs.readFileSync(path.join(ROOT, file), 'utf8')).not.toContain('--mcp');
@@ -642,24 +667,33 @@ describe('the Restless MCP server', () => {
     });
     const agent = (args, env = {}) => world.run(args, { env: { RESTLESS_NONINTERACTIVE: '', RESTLESS_AGENT: '', ...env } });
 
-    it('never runs it: the playbook has an optional last step for the agent to ask about', async () => {
+    const HEADING = '## Once setup is done - a possible next step';
+    const section = (stdout) => stdout.slice(stdout.indexOf(HEADING), stdout.indexOf('Prefer the guided experience?'));
+
+    it('never runs it: the playbook names it after the steps and the rules, as something to mention once', async () => {
       installClaude();
       const res = await agent(['init'], { CLAUDECODE: '1' });
 
       expect(res.status).toBe(0);
-      const step = res.stdout.slice(res.stdout.indexOf('## Optional, after everything else - the Restless MCP server'), res.stdout.indexOf('## Rules'));
-      expect(res.stdout.indexOf('## Step 4')).toBeLessThan(res.stdout.indexOf('## Optional, after everything else'));
+      // Not among the steps: below step 4 and below the rules.
+      expect(res.stdout.indexOf('## Step 4')).toBeLessThan(res.stdout.indexOf('## Rules'));
+      expect(res.stdout.indexOf('## Rules')).toBeLessThan(res.stdout.indexOf(HEADING));
+      expect(res.stdout.match(/MCP server/g).length).toBe((section(res.stdout).match(/MCP server/g) || []).length);
+      const text = section(res.stdout);
       for (const said of [
-        'unless the user says yes',
-        'Ask the user whether they want the Restless MCP server added to Claude Code.',
+        'This is not a setup step. Setup is finished when step 4 is, and it is a\ncomplete success whether or not this ever happens.',
+        'The Restless MCP server lets Claude Code work with this API from now on',
+        'mention it once as something they can do next',
+        "- Don't present it as required, or as unfinished setup.",
+        "- Don't add it yourself, by any command, unless they say yes.",
+        "- If they say no, or say nothing, leave it there. Don't ask again.",
         `- It runs \`${CLAUDE_ADD_LINE}\`.`,
         '- That changes `~/.claude.json` (your Claude Code settings, for every project on this machine).',
         'Nothing in this repo changes.',
         `- Signing in is a separate step in their browser (\`claude mcp login ${MCP_NAME}\`)`,
         `- \`claude mcp remove ${MCP_NAME}\` removes it again.`,
         'Only if they say yes:\n\n```\nnpx restless mcp --agent claude --yes\n```',
-        "If the\nuser says no, or doesn't answer, do nothing and don't bring it up again.",
-      ]) expect(step).toContain(said);
+      ]) expect(text).toContain(said);
       expect(calls('claude')).toEqual([]);
       expect(fs.existsSync(path.join(world.home, '.claude.json'))).toBe(false);
     });
@@ -673,7 +707,7 @@ describe('the Restless MCP server', () => {
       expect(writes('codex')).toEqual([]);
     });
 
-    it('leaves the step out when that agent already has the server', async () => {
+    it('leaves it out when that agent already has the server', async () => {
       installClaude();
       writeClaudeJson({ mcpServers: { 'restless-docs': { type: 'http', url: MCP_URL } } });
       const res = await agent(['init'], { CLAUDECODE: '1' });
@@ -681,16 +715,34 @@ describe('the Restless MCP server', () => {
       expect(res.stdout).not.toContain('MCP server');
     });
 
-    it('has an agent it cannot name list what would change before it asks', async () => {
+    it('has an agent it cannot name list what would change before anything is added', async () => {
       const res = await agent(['init']);
-      expect(res.stdout).toContain('## Optional, after everything else - the Restless MCP server');
-      expect(res.stdout).toContain('```\nnpx restless mcp --json\n```');
-      expect(res.stdout).toContain('`npx restless mcp --agent <claude|codex> --yes`');
+      const text = section(res.stdout);
+      expect(text).toContain('lets their coding agent work with this API from now on');
+      expect(text).toContain('As printed it\nchanges nothing:\n\n```\nnpx restless mcp\n```');
+      expect(text).toContain('`npx restless mcp --agent <claude|codex> --yes`');
+    });
+
+    it('prints the next step after login is done, on stderr, with the done lines still last on stdout', async () => {
+      installClaude();
+      world.writeRepo('docs/openapi.json', OAS);
+      const env = { CLAUDECODE: '1' };
+      await agent(['init', TOKEN], env);
+      await agent(['register', '--oas', 'docs/openapi.json', '--dir', '.', '--name', 'Pets'], env);
+      await agent(['key', '--json'], env);
+      const res = await agent(['login'], env);
+
+      expect(res.status).toBe(0);
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+      expect(res.lines.at(-1)).toBe(`${world.siteUrl}/api/pets`);
+      expect(res.stdout).not.toMatch(/mcp/i);
+      expect(res.stderr.trim().split('\n').slice(-2)).toEqual(NEXT_STEP);
+      expect(calls('claude')).toEqual([]);
     });
 
     it('names the command in what login --json prints', async () => {
       installClaude();
-      world.writeRepo('docs/openapi.json', JSON.stringify({ openapi: '3.0.3', info: { title: 'Pets', version: '1' }, servers: [{ url: 'https://api.pets.example' }], paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } } }));
+      world.writeRepo('docs/openapi.json', OAS);
       await agent(['register', '--oas', 'docs/openapi.json', '--dir', '.', '--name', 'Pets'], { CLAUDECODE: '1' });
       await agent(['key', '--json'], { CLAUDECODE: '1' });
       const res = await agent(['login', '--json'], { CLAUDECODE: '1' });
@@ -702,45 +754,52 @@ describe('the Restless MCP server', () => {
 
   // ── init:oas ────────────────────────────────────────────────────────────
   describe('init:oas', () => {
-    const HINT = '  Optional: npx restless mcp adds the Restless MCP server to your coding agent. It asks first and changes nothing without a yes.';
     beforeEach(() => {
       world.mappedRepo();
       world.installCodex();
       installClaude();
     });
 
-    it('prints one line naming the command, runs nothing, and still ends on the done lines', async () => {
+    it('finishes exactly as before, then names the next step on stderr, and runs nothing', async () => {
       const res = await world.run(['init:oas', TOKEN]);
 
       expect(res.status).toBe(0);
-      expect(res.stdout.split('\n').filter((l) => /mcp/i.test(l))).toEqual([HINT]);
+      // Nothing about it before the done lines, or anywhere on stdout.
+      expect(res.stdout).not.toMatch(/mcp/i);
       expect(res.lines.at(-2)).toBe('Your API is in Restless');
       expect(res.lines.at(-1)).toBe(`${world.siteUrl}/api/pets`);
+      expect(res.stderr.trim().split('\n')).toEqual(NEXT_STEP);
       expect(calls('claude')).toEqual([]);
       expect(fs.existsSync(path.join(world.home, '.codex', 'config.toml'))).toBe(false);
       expect(fs.existsSync(path.join(world.home, '.claude.json'))).toBe(false);
     });
 
-    it('keeps the claim link last when it ends on one', async () => {
+    it('says nothing about it when the run ends on a claim link: that is not done yet', async () => {
       world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
       const res = await world.run(['init:oas', TOKEN]);
-      expect(res.stdout).toContain(HINT);
+      expect(res.stdout + res.stderr).not.toMatch(/mcp/i);
       expect(res.lines.at(-1)).toMatch(new RegExp(`^${world.siteUrl}/init/[a-f0-9]{32}$`));
     });
 
-    it('says nothing about it in CI', async () => {
-      const res = await world.run(['init:oas', TOKEN], { env: { CI: 'true' } });
-      expect(res.status).toBe(0);
-      expect(res.stdout).not.toMatch(/mcp/i);
-      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+    it('says nothing about it in CI, or when it fails', async () => {
+      const ci = await world.run(['init:oas', TOKEN], { env: { CI: 'true' } });
+      expect(ci.status).toBe(0);
+      expect(ci.stdout + ci.stderr).not.toMatch(/mcp/i);
+      expect(ci.lines.at(-2)).toBe('Your API is in Restless');
+
+      world.routes.oas = () => ({ status: 500, body: {} });
+      const failed = await world.run(['init:oas', TOKEN]);
+      expect(failed.status).toBe(1);
+      expect(failed.stdout + failed.stderr).not.toMatch(/mcp/i);
     });
 
-    it('names it as a field with --json, with stdout still one document', async () => {
+    it('names it as a field with --json, with stdout still one document and no extra lines', async () => {
       const res = await world.run(['init:oas', TOKEN, '--json']);
       expect(JSON.parse(res.stdout).mcp).toEqual({
         command: 'npx restless mcp',
         note: "Optional. Adds the Restless MCP server to the user's coding agent, which changes that agent's settings. Ask the user first; it changes nothing without --yes.",
       });
+      expect(res.stderr).not.toContain('Optional next step');
     });
   });
 });

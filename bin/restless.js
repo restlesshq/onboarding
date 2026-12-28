@@ -1334,11 +1334,11 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   setupInProgress = false;
 
-  await offerMcp({ agent: setupAgent, account });
-
   // A slug means the project has an owner, whether the session claimed it or
   // the claim-link fallback did.
   if (onboarding && account?.slug) printDone(account.slug);
+
+  await offerMcp({ agent: setupAgent, account });
 
 } else if (command === 'guide') {
   // ── npx restless guide [oas|sdk|<language>] ────────────────────────────

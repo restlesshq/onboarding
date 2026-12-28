@@ -24,7 +24,7 @@ import generateOas from './generate-oas.js';
 import { provisionProjectKey } from './prepare-account.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
-import { mcpHintLine, mcpJsonHint } from './mcp.js';
+import { mcpNextStep, mcpJsonHint } from './mcp.js';
 
 /**
  * `restless init:oas <token>`: get this repo's OpenAPI file into Restless,
@@ -453,10 +453,6 @@ export async function runInitOas({
       console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
     }
     console.log(`  ${dim('Commit the .restless/ folder with your code. Keep the key out of git.')}`);
-    // The one mention of the MCP server: a command to run later, never run
-    // here. Above the link or the done lines, which stay last. Not in CI,
-    // where there is no coding agent to add it to.
-    if (!process.env.CI) console.log(`  ${dim(mcpHintLine(CLI_NAME))}`);
     // Last thing before the link or the done line, so it is not lost above them.
     if (envGit.lines.length) warnAboutEnv();
     else console.log('');
@@ -503,6 +499,8 @@ export async function runInitOas({
     // agent that the first one means done.
     console.log(DONE_LINE);
     console.log(url);
+    // Setup is done. What comes after it is a possible next step, on stderr.
+    mcpNextStep({ cwd });
     return 0;
   } catch (err) {
     // `fatalError` has already reported it everywhere and started the exit.

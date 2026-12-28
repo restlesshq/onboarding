@@ -414,8 +414,12 @@ describe('the CLI itself, with a newer version on the registry', () => {
       const res = await run(['init:oas', TOKEN]);
 
       expect(res.status).toBe(0);
-      // One line from the old copy, on stderr, with no arguments in it.
-      expect(res.stderr.split('\n').filter(Boolean)).toEqual([RERUN_LINE]);
+      // One line from the old copy, on stderr, with no arguments in it. The
+      // rest is the new copy's: the optional next step it names once it is done.
+      const [fromOldCopy, ...fromNewCopy] = res.stderr.split('\n').filter(Boolean);
+      expect(fromOldCopy).toBe(RERUN_LINE);
+      expect(fromNewCopy).toHaveLength(2);
+      expect(fromNewCopy[0]).toMatch(/^Optional next step: .* To add it: npx restless mcp$/);
       expect(npmRuns()).toEqual([{ as: 'npx', args: ['--yes', '--', `restless@${NEWER}`, 'init:oas', TOKEN], from: CURRENT, mark: true }]);
       // The new copy does not check again: one request, and one run of the command.
       expect(hits).toEqual(['GET /-/package/restless/dist-tags']);
