@@ -7,6 +7,7 @@ import { loadSettings } from '../lib/settings.js';
 import { SITE_URL, CLI_NAME } from '../lib/config.js';
 import { isInteractive } from '../lib/env.js';
 import { hashWriteKey, stageForClaim } from '../lib/project-init.js';
+import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { claimWithSession } from '../lib/context-auth.js';
 import { claimThroughSession, fallbackReason, OWNED_LINE } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
@@ -219,6 +220,8 @@ export default async function setupAccount({
       : 'Mapped your API'}`,
     `    ${green('✓')} Installed and wired the Restless SDK`,
     hasLocalOas ? `    ${green('✓')} Uploaded ${bold(oasFile)}` : null,
+    // The dashboard dropped a doubled path from the base URL. See `applyStoredOverlap`.
+    ...describeBaseUrlFix(artifacts.baseUrlFix).map((line) => `  ${line}`),
   ].filter(Boolean);
 
   // ── Sub 1, signed in: claim with the welcome screen's session ──

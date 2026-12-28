@@ -9,7 +9,7 @@ import { isInteractive } from '../lib/env.js';
 import { oasSourceFacets, describeOasSource } from '../lib/oas-source.js';
 import { getCliToken } from '../lib/cli-token.js';
 import { syncProject } from '../lib/project-sync.js';
-import { syncSpecBaseUrl, describeSpecBaseUrl } from '../lib/spec-base-url.js';
+import { syncSpecBaseUrl, describeSpecBaseUrl, describeBaseUrlOverlap } from '../lib/spec-base-url.js';
 import updateOas, {
   applySpecChange,
   confirmSpecChange,
@@ -71,6 +71,7 @@ async function publish({ rootDir, apiEntry, oasFile = null }) {
 
   if (res.specSynced) {
     console.log(`  ${green('✓')} Spec synced${res.endpoints !== null ? dim(` (${res.endpoints} endpoints)`) : ''}.`);
+    for (const line of describeBaseUrlOverlap(res.baseUrlOverlap, oasFile)) console.log(line);
   }
   if (!res.ok) {
     console.log(`  ${red('✗')} ${res.error}`);
