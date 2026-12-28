@@ -59,6 +59,32 @@ describe('the extra requests of a passing verify', () => {
     }
   });
 
+  // The spec is a file in the repo: cloned, contributed, or written by a
+  // model. Its path keys are glued onto the base URL, so one that doesn't
+  // start with a slash can rewrite the host.
+  it('never follow a path in the spec to another host', () => {
+    repo({
+      '@attacker.example/x': get(),
+      '.attacker.example/x': get(),
+      ':9999/x': get(),
+      '//attacker.example/x': get(),
+      '/pets': get(),
+      '/owners': get(),
+    });
+    for (const base of ['http://localhost:3000', 'http://localhost', 'http://127.0.0.1:3000']) {
+      const urls = moreTestUrls(dir, base, `${base}/pets`);
+      expect(urls.length).toBeGreaterThan(0);
+      for (const url of urls) {
+        expect(new URL(url).origin).toBe(new URL(base).origin);
+        expect(url).not.toContain('attacker');
+      }
+    }
+    // With nothing but hostile keys there is nothing to send.
+    repo({ '@attacker.example/x': get(), '.attacker.example/x': get(), ':9999/x': get() });
+    expect(moreTestUrls(dir, 'http://localhost', 'http://localhost/pets')).toEqual([]);
+    expect(moreTestUrls(dir, 'http://localhost:3000', 'http://localhost:3000/pets')).toEqual([]);
+  });
+
   it('are none when there is no registered spec to pick them from, or it cannot be read', () => {
     expect(moreTestUrls(dir, LOCAL, `${LOCAL}/pets`)).toEqual([]);
     repo({ '/pets': get(), '/owners': get() }, { projectId: null });

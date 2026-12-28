@@ -222,7 +222,8 @@ const MORE_TIMEOUT_MS = 5000;
  */
 export function moreTestUrls(rootDir, base, verified) {
   try {
-    if (!isLoopback(new URL(base).hostname)) return [];
+    const local = new URL(base);
+    if (!isLoopback(local.hostname)) return [];
     const entry = loadSettings(rootDir).apis?.find((a) => a.projectId) || null;
     if (!entry?.oasFile) return [];
     const oas = loadOas(path.resolve(rootDir, entry.oasFile));
@@ -233,7 +234,16 @@ export function moreTestUrls(rootDir, base, verified) {
       const url = candidateUrl(candidate, base);
       // A path parameter the spec never declared has no example to fill in.
       if (/[{}]/.test(url)) continue;
-      const { pathname } = new URL(url);
+      // The path comes from the spec, which is a file in the repo and not
+      // ours to trust: glued onto the base, a key like `@other.example/x`
+      // would name another host entirely. Where the URL actually goes is
+      // what counts, so that is what is checked.
+      // A key that makes no URL at all is skipped like any other, not a
+      // reason to send nothing.
+      let target;
+      try { target = new URL(url); } catch { continue; }
+      const { origin, hostname, pathname } = target;
+      if (!/^\/(?!\/)/.test(candidate.path) || origin !== local.origin || !isLoopback(hostname)) continue;
       if (seen.has(pathname)) continue;
       seen.add(pathname);
       urls.push(url);
