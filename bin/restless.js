@@ -12,6 +12,7 @@ import { createPlanManager } from '../lib/runner.js';
 import { resolveProjectDirs, findGitRoot } from '../lib/project.js';
 import { envKeyCheck } from '../lib/env-git.js';
 import { guardSiteUrl } from '../lib/site-url.js';
+import { rerunOnLatest } from '../lib/self-update.js';
 import { countOperations } from '../lib/oas-parse.js';
 import { readSpecForUpload } from '../lib/oas-bundle.js';
 import { setGitRoot } from '../lib/pathGuard.js';
@@ -59,6 +60,9 @@ import {
   openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin,
   welcomeNotes,
 } from '../steps/init-token.js';
+
+// A stale npx copy hands the command to the newest version and ends here.
+await rerunOnLatest();
 
 // Initialize debug capture FIRST, before anything else writes to stdout -
 // the stream wrappers need to be in place to record the welcome screen.

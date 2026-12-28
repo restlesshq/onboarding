@@ -35,7 +35,7 @@ export const PETS_API = {
   existingOasFile: null, endpoints: ['GET /pets', 'GET /pets/:id'], internalEndpoints: [],
 };
 
-const SITE_NOTICE_RE = /^Note: RESTLESS_SITE_URL is set, [^\n]*\n/;
+const SITE_NOTICE_RE = /^Note: RESTLESS_SITE_URL is set, [^\n]*\n/m;
 /** What the stub answers for the minting account's label. */
 export const ACCOUNT = 'g***@example.com';
 export const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
@@ -239,6 +239,8 @@ export async function createWorld() {
             RESTLESS_AGENT: 'codex',
             OPENAI_API_KEY: 'test',
             DO_NOT_TRACK: '1',
+            // No version check against npm from a test run. `self-update.test.js` turns it back on, against its own registry.
+            RESTLESS_SKIP_UPDATE_CHECK: '1',
             CI: '',
             ...env,
           },
@@ -256,8 +258,8 @@ export async function createWorld() {
           status,
           stdout: plain(stdout),
           // Every run here points RESTLESS_SITE_URL at the stub, and the CLI
-          // says so on stderr before anything else. That one line is kept
-          // apart, so `stderr` is what the command itself had to say.
+          // says so on stderr as it starts. That one line is kept apart, so
+          // `stderr` is what the command itself had to say.
           stderr: plain(stderr).replace(SITE_NOTICE_RE, ''),
           siteNotice: (plain(stderr).match(SITE_NOTICE_RE) || [''])[0].trim(),
           lines: plain(stdout).split('\n').filter((l) => l.trim()),

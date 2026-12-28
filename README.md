@@ -313,6 +313,33 @@ CLI that already has the command changes nothing.
 Under a coding agent it doesn't spawn a second AI: it prints the steps, filled
 in for your project, for the agent you're using to do in the open.
 
+# Always the newest version
+
+`npx restless` runs whatever copy npm cached the first time you used it, and
+some versions of npm never look for a newer one. So each command starts by
+asking the npm registry what the latest version is. If the copy that is running
+came out of npx's cache and is older, it says so in one line and runs your
+command on the new version instead:
+
+```
+restless 0.13.0 is available (this is 0.12.0). Running this command on 0.13.0 instead.
+```
+
+Everything after that line, and the exit code, is the new version's. It is the
+same command with the same arguments; nothing is asked.
+
+ - **It never gets in the way.** The check has one second. Offline, a slow
+   network or an error all mean it carries on with the copy you have, without a
+   word. If npm can't fetch the new version, the copy you have does the work.
+ - **It leaves a version you chose alone.** `npx restless@0.12.0` runs 0.12.0.
+   A copy installed in your project or globally is not replaced either: it
+   prints a one-line note that a newer version exists, and carries on.
+ - **`help` and `version` don't check.**
+ - **To turn it off**, set `RESTLESS_SKIP_UPDATE_CHECK=1`.
+
+The request names the package and nothing else: nothing about you, your repo
+or the command you ran.
+
 # Starting from your dashboard
 
 Signed in to Restless already? The onboarding page in your dashboard gives you a
@@ -537,6 +564,9 @@ npx restless init:events --type "order.shipped=An order shipped" --broadcast api
  - Before any of that, a command from your dashboard asks which account its
    token belongs to, and prints the masked answer. That is the only thing a
    token can read.
+ - Each command asks the npm registry for the latest version of this package
+   (see [Always the newest version](#always-the-newest-version)). That request
+   carries the package name only. `RESTLESS_SKIP_UPDATE_CHECK=1` turns it off.
  - `RESTLESS_SITE_URL` points the CLI at another server, for local development.
    When it is set, every command says so on its first line of stderr and names
    the host, and the CLI refuses to run if that would send anything over plain
