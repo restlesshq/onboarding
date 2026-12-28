@@ -58,7 +58,7 @@ import { isInitCli, runInitCli } from '../steps/init-cli.js';
 import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
 import { secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
-import { runMcp, offerMcp, mcpJsonHint } from '../steps/mcp.js';
+import { runMcp, offerMcp } from '../steps/mcp.js';
 import {
   openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed, initTokenOrExit,
   welcomeNotes,
@@ -1872,7 +1872,6 @@ if (command === '--version' || command === '-v' || command === 'version') {
     console.log(JSON.stringify({
       ok: true, loginUrl, projectId: entry.projectId, uploads: artifacts,
       ...(emailLinked !== null && { emailLinked }),
-      ...mcpJsonHint(CLI_NAME),
     }, null, 2));
   } else {
     console.log('');

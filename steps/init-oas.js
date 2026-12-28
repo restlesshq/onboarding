@@ -521,7 +521,7 @@ export async function runInitOas({
       // with is the one that just failed.
       const next = readByAgent() ? AGENT_GIVE_LINK : null;
       if (asJson) {
-        out.result({ ok: true, claimed: false, claimUrl: link.loginUrl, reason: why, ...(next && { next: next.replace('the link below', 'the link in claimUrl') }), ...summary, ...mcpJsonHint(CLI_NAME) });
+        out.result({ ok: true, claimed: false, claimUrl: link.loginUrl, reason: why, ...(next && { next: next.replace('the link below', 'the link in claimUrl') }), ...summary });
         return 0;
       }
       console.log(`  ${yellow('!')} Not in your account yet: ${why}.`);

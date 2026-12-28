@@ -649,7 +649,8 @@ first, done lines and all, and is complete without it. Then, once:
   say yes. The instructions `init` prints say the same, below the steps and
   the rules: mention it once setup is done, say which file a yes changes, and
   run `npx restless mcp --agent <name> --yes` only on a yes. With `--json`,
-  `init:oas` and `login` name the command in an `mcp` field instead.
+  `init:oas` and `login` name the command in an `mcp` field instead, and only
+  in the result that says the project is claimed.
 - **In CI**, or when the agent running it already has the server: nothing is
   said or done.
 

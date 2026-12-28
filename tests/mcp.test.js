@@ -740,15 +740,31 @@ describe('the Restless MCP server', () => {
       expect(calls('claude')).toEqual([]);
     });
 
-    it('names the command in what login --json prints', async () => {
+    it('names the command in what login --json prints once the project is claimed', async () => {
+      installClaude();
+      world.writeRepo('docs/openapi.json', OAS);
+      const env = { CLAUDECODE: '1' };
+      await agent(['init', TOKEN], env);
+      await agent(['register', '--oas', 'docs/openapi.json', '--dir', '.', '--name', 'Pets'], env);
+      await agent(['key', '--json'], env);
+      const res = await agent(['login', '--json'], env);
+
+      expect(JSON.parse(res.stdout)).toMatchObject({ ok: true, claimed: true, mcp: { command: 'npx restless mcp' } });
+      expect(res.stderr).not.toContain('Optional next step');
+      expect(calls('claude')).toEqual([]);
+    });
+
+    it('leaves it out of login --json when the run ends on a claim link: that is not done yet', async () => {
       installClaude();
       world.writeRepo('docs/openapi.json', OAS);
       await agent(['register', '--oas', 'docs/openapi.json', '--dir', '.', '--name', 'Pets'], { CLAUDECODE: '1' });
       await agent(['key', '--json'], { CLAUDECODE: '1' });
       const res = await agent(['login', '--json'], { CLAUDECODE: '1' });
 
-      expect(JSON.parse(res.stdout)).toMatchObject({ ok: true, mcp: { command: 'npx restless mcp' } });
-      expect(calls('claude')).toEqual([]);
+      const out = JSON.parse(res.stdout);
+      expect(out).toMatchObject({ ok: true, loginUrl: expect.any(String) });
+      expect(out.mcp).toBeUndefined();
+      expect(res.stdout + res.stderr).not.toMatch(/mcp/i);
     });
   });
 
@@ -779,6 +795,15 @@ describe('the Restless MCP server', () => {
       const res = await world.run(['init:oas', TOKEN]);
       expect(res.stdout + res.stderr).not.toMatch(/mcp/i);
       expect(res.lines.at(-1)).toMatch(new RegExp(`^${world.siteUrl}/init/[a-f0-9]{32}$`));
+    });
+
+    it('leaves it out of --json too when the run ends on a claim link', async () => {
+      world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+      const out = JSON.parse(res.stdout);
+      expect(out).toMatchObject({ ok: true, claimed: false, claimUrl: expect.any(String) });
+      expect(out.mcp).toBeUndefined();
+      expect(res.stdout + res.stderr).not.toMatch(/mcp/i);
     });
 
     it('says nothing about it in CI, or when it fails', async () => {
