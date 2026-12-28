@@ -25,6 +25,9 @@ describe('init <token> inside a coding agent', () => {
   const storeDir = () => path.join(world.home, '.restless', 'onboarding');
   const stored = () => (fs.existsSync(storeDir()) ? fs.readdirSync(storeDir()) : []);
   const statuses = () => world.posts('status').map((p) => p.message);
+  const DEAD = () => `This command no longer works: it expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`;
+  const MALFORMED = () => `That isn't a token from your dashboard (32 characters, 0-9 and a-f). Copy the whole command again from ${world.siteUrl}/onboarding`;
+  const NEW_COMMAND = () => `If you are a coding agent: do not run this command again, and do not do the setup another way. Ask your user to open ${world.siteUrl}/onboarding and copy a new command.`;
 
   it('prints a playbook with no email question and no claim link to wait on', async () => {
     const res = await agent(['init', TOKEN]);
@@ -98,7 +101,8 @@ describe('init <token> inside a coding agent', () => {
       const res = await agent(['init', TOKEN]);
 
       expect(res.status).toBe(1);
-      expect(res.stdout).toContain(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
+      expect(res.stdout).toContain(DEAD());
+      expect(res.stdout).toContain(NEW_COMMAND());
       expect(res.stdout).not.toContain('instructions for');
       expect(world.calls.map((c) => c.route)).toEqual(['account']);
     });
@@ -123,18 +127,20 @@ describe('init <token> inside a coding agent', () => {
   // The debug log stores argv. Whatever was typed where the token goes is
   // kept out of it, a complete token or not.
   describe('what was typed in the token position never reaches the debug log', () => {
-    for (const [name, typed] of [
-      ['a token cut one character short', TOKEN.slice(0, 31)],
-      ['a fragment under 16 characters', 'f00dfeed99'],
-      ['four characters', 'c0de'],
-      ['a token with something stuck to it', `${TOKEN}zz`],
-      ['something that is not hex at all', 'Zq9-typed-by-hand'],
+    for (const [name, typed, mangled] of [
+      ['a token cut one character short', TOKEN.slice(0, 31), true],
+      ['a fragment under 16 characters', 'f00dfeed99', false],
+      ['four characters', 'c0de', false],
+      ['a token with something stuck to it', `${TOKEN}zz`, true],
+      ['something that is not hex at all', 'Zq9-typed-by-hand', false],
     ]) {
       it(`${name}, on a bare init`, async () => {
         const res = await agent(['init', typed]);
 
-        expect(res.status).toBe(0);
-        // Not a token, so `init` is the init it always was, and nothing is sent.
+        // A word that is plainly a token gone wrong stops the run; anything
+        // else is no token, and `init` is the init it always was. Either
+        // way nothing is sent.
+        expect(res.status).toBe(mangled ? 1 : 0);
         expect(world.calls).toEqual([]);
         const log = JSON.parse(fs.readFileSync(path.join(world.debugDir, fs.readdirSync(world.debugDir)[0]), 'utf8'));
         expect(log.meta.argv).toEqual(['init', '[REDACTED]']);
@@ -170,7 +176,8 @@ describe('init <token> inside a coding agent', () => {
     const res = await agent(['init', TOKEN]);
 
     expect(res.status).toBe(1);
-    expect(res.stdout).toContain(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
+    expect(res.stdout).toContain(DEAD());
+    expect(res.stdout).toContain(NEW_COMMAND());
     expect(res.stdout).not.toContain('instructions for');
     expect(stored()).toEqual([]);
     expect(world.calls.map((c) => c.route)).toEqual(['account', 'events']);
@@ -213,13 +220,45 @@ describe('init <token> inside a coding agent', () => {
     expect(stored()).toEqual([]);
   });
 
-  it('ignores a word that is not a token rather than guessing at it', async () => {
-    const res = await agent(['init', TOKEN.slice(0, 31)]);
+  // `init` used to ignore a token it couldn't read and run as a plain init:
+  // a setup with no account behind it, while the dashboard page that gave out
+  // the command waited. A coding agent would call that done.
+  describe('a token that was mangled on the way', () => {
+    for (const [name, typed] of [
+      ['cut one character short', TOKEN.slice(0, 31)],
+      ['with punctuation stuck to it', `${TOKEN}.`],
+      ['in capitals', TOKEN.toUpperCase()],
+      ['in quotes', `"${TOKEN}"`],
+    ]) {
+      it(`${name}: exits 1 with where to get a new command, and no playbook`, async () => {
+        const res = await agent(['init', typed]);
 
-    expect(res.status).toBe(0);
-    expect(res.stdout).toContain('key --json --email <confirmed-email>');
-    expect(world.calls).toEqual([]);
-    expect(stored()).toEqual([]);
+        expect(res.status).toBe(1);
+        expect(res.lines.map((l) => l.trim())).toEqual([`✗ ${MALFORMED()}`, NEW_COMMAND()]);
+        expect(res.stdout).not.toContain('instructions for');
+        expect(res.stdout + res.stderr).not.toContain(typed);
+        expect(world.calls).toEqual([]);
+        expect(stored()).toEqual([]);
+        // Theirs to fix with a new command: not a failed setup worth a bug report.
+        expect(res.stdout).not.toContain('submit-debug');
+      });
+    }
+
+    it('is not guessed at from a short or ordinary word: that is still a plain init', async () => {
+      for (const word of ['c0de', 'f00dfeed99', 'my-api', 'backend']) {
+        const res = await agent(['init', word]);
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain('key --json --email <confirmed-email>');
+      }
+      expect(world.calls).toEqual([]);
+      expect(stored()).toEqual([]);
+    });
+
+    it('does not get in the way of a good token beside it, or of another init command', async () => {
+      expect((await agent(['init', TOKEN, 'deadbeefdeadbeef'])).stdout).toContain('instructions for');
+      const res = await agent(['init:events', '--help']);
+      expect(res.stdout + res.stderr).not.toContain("isn't a token");
+    });
   });
 
   describe('the commands the playbook has the agent run', () => {
@@ -423,17 +462,53 @@ describe('init <token> inside a coding agent', () => {
       // The command itself is untouched: same exit, same JSON on stdout.
       expect(key.status).toBe(0);
       expect(JSON.parse(key.stdout)).toMatchObject({ ok: true });
-      expect(key.stderr).toContain('The dashboard command this setup started from expired, was replaced, or was already used');
-      expect(key.stderr).toContain('ends with a link to open');
+      expect(key.stderr.trim().split('\n').map((l) => l.trim())).toEqual([
+        '! The dashboard command this setup started from no longer works (it expired, was replaced, or was already used), so your dashboard has stopped following this setup.',
+        'Nothing is lost: setup carries on, and `npx restless login` ends with a link to open that connects the project to your account.',
+        'If you are a coding agent: carry on with the remaining steps, and do not run init again. Give the link `npx restless login` prints to your user to open.',
+      ]);
       expect(key.stderr).not.toContain(TOKEN);
       // The token is forgotten, so it is said once and not by every command after.
       expect(stored()).toEqual([]);
 
       const login = await agent(['login']);
       expect(login.status).toBe(0);
-      expect(login.stderr).not.toContain('expired, was replaced');
+      expect(login.stderr).toBe('');
       expect(login.stdout).toMatch(/\/init\/[a-f0-9]{32}/);
       expect(login.stdout).not.toContain('Your API is in Restless');
+    });
+
+    it('says so too when the stored token is simply too old, without asking the server', async () => {
+      await register();
+      const file = path.join(storeDir(), stored()[0]);
+      const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...kept, savedAt: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString() }));
+      const before = world.calls.length;
+
+      const key = await agent(['key', '--json']);
+
+      expect(key.status).toBe(0);
+      expect(JSON.parse(key.stdout)).toMatchObject({ ok: true });
+      expect(key.stderr).toContain('The dashboard command this setup started from no longer works (it expired, was replaced, or was already used)');
+      expect(key.stderr).toContain('Give the link `npx restless login` prints to your user to open.');
+      // Nothing was posted with it, and it is gone, so this is said once.
+      expect(world.calls.slice(before).map((c) => c.route)).toEqual(['init']);
+      expect(stored()).toEqual([]);
+      const login = await agent(['login']);
+      expect(login.stderr).toBe('');
+      expect(login.stdout).toMatch(/\/init\/[a-f0-9]{32}/);
+    });
+
+    it('explains the link when the token dies at the claim itself', async () => {
+      world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
+      await register();
+      await agent(['key', '--json']);
+      const res = await agent(['login', '--json']);
+
+      expect(res.status).toBe(0);
+      // stdout is still one JSON document, with the link in it.
+      expect(JSON.parse(res.stdout).loginUrl).toMatch(/\/init\/[a-f0-9]{32}$/);
+      expect(res.stderr.trim()).toBe('! Not connected through your dashboard: this command expired, was replaced, or was already used. The link below finishes it instead.');
     });
 
     it('falls back to the claim link when the session will not take the project', async () => {
@@ -450,6 +525,10 @@ describe('init <token> inside a coding agent', () => {
       expect(start.body.token).not.toBe(TOKEN);
       // The token still takes posts, so its page is told the link took over.
       expect(statuses().at(-1)).toBe('Open the link in your terminal to finish');
+      // Why it is a link and not the done line, on stderr, and what to do with
+      // the link, from login itself: hand it to the user.
+      expect(res.stderr.trim()).toBe('! Not connected through your dashboard: this command was already used for another project. The link below finishes it instead.');
+      expect(res.stdout).toContain('Setup finishes when your user opens this link');
       // That token is done with: the next login goes straight to the link.
       expect(stored()).toEqual([]);
       const before = world.calls.length;

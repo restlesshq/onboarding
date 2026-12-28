@@ -55,9 +55,9 @@ import { runFeedback, FEEDBACK_FLAGS } from '../lib/feedback.js';
 import { isInitCli, runInitCli } from '../steps/init-cli.js';
 import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
-import { sessionTokenFromArgv, secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
+import { secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
 import {
-  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed,
+  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed, initTokenOrExit,
   welcomeNotes,
 } from '../steps/init-token.js';
 
@@ -629,7 +629,7 @@ function printHelp() {
 
 // The token `init <token>` was given, if any. Without one, `init` is exactly
 // the command it has always been.
-const onboardingToken = sessionTokenFromArgv(process.argv);
+const onboardingToken = await initTokenOrExit(process.argv);
 
 if (command === '--version' || command === '-v' || command === 'version') {
   console.log(readVersion());

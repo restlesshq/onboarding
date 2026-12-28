@@ -15,12 +15,21 @@ describe('init:oas <token>', () => {
 
   const routes = () => world.calls.map((c) => c.route);
 
+  // What every dead or unusable command ends on: why, where the next one
+  // comes from, and (these runs have no terminal) what a coding agent does.
+  const DEAD = () => `This command no longer works: it expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`;
+  const NEW_COMMAND = () => `If you are a coding agent: do not run this command again, and do not do the setup another way. Ask your user to open ${world.siteUrl}/onboarding and copy a new command.`;
+  const GIVE_LINK = 'If you are a coding agent: do not run this command again. Give the link below to your user to open, as the last line of your summary: it connects the project to their account.';
+
   describe('the token', () => {
     it('prints usage and exits 1 without one, before any request', async () => {
       const res = await world.run(['init:oas']);
       expect(res.status).toBe(1);
       expect(res.stdout).toContain('npx restless init:oas <token>');
-      expect(res.stderr).toContain('init:oas needs the token from your dashboard');
+      expect(res.stderr.trim().split('\n')).toEqual([
+        `init:oas needs the token from your dashboard. Copy the whole command from ${world.siteUrl}/onboarding`,
+        NEW_COMMAND(),
+      ]);
       expect(world.calls).toEqual([]);
       // A missing argument is not a failed setup: no "send debugging info" offer.
       expect(res.stdout).not.toContain('submit-debug');
@@ -30,7 +39,10 @@ describe('init:oas <token>', () => {
       const cut = TOKEN.slice(0, 31);
       const res = await world.run(['init:oas', cut]);
       expect(res.status).toBe(1);
-      expect(res.stderr).toContain("That isn't a token from your dashboard");
+      expect(res.stderr.trim().split('\n')).toEqual([
+        `That isn't a token from your dashboard (32 characters, 0-9 and a-f). Copy the whole command again from ${world.siteUrl}/onboarding`,
+        NEW_COMMAND(),
+      ]);
       expect(res.stdout + res.stderr).not.toContain(cut);
       expect(world.debugLog()).not.toContain(cut);
       expect(world.calls).toEqual([]);
@@ -54,7 +66,8 @@ describe('init:oas <token>', () => {
       const res = await world.run(['init:oas', TOKEN]);
 
       expect(res.status).toBe(1);
-      expect(res.stderr.trim()).toBe(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
+      // Why, where the next command comes from, and what an agent does about it. Nothing else.
+      expect(res.stderr.trim().split('\n')).toEqual([DEAD(), NEW_COMMAND()]);
       // Whose account, then the check itself, and nothing registered or written.
       expect(routes()).toEqual(['account', 'events']);
       expect(world.calls[1]).toMatchObject({
@@ -110,12 +123,21 @@ describe('init:oas <token>', () => {
       expect(res.stderr).toContain(AGENT_LINE);
     });
 
+    it('says the same in --json, with the next step as a field', async () => {
+      world.routes.account = () => ({ status: 404, body: { error: 'unknown_session' } });
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+
+      expect(res.status).toBe(1);
+      expect(JSON.parse(res.stdout)).toEqual({ ok: false, error: DEAD(), next: NEW_COMMAND() });
+      expect(res.stderr.trim().split('\n')).toEqual([DEAD(), NEW_COMMAND()]);
+    });
+
     it('treats a 404 as an expired command, and stops there', async () => {
       world.routes.account = () => ({ status: 404, body: { error: 'unknown_session' } });
       const res = await world.run(['init:oas', TOKEN]);
 
       expect(res.status).toBe(1);
-      expect(res.stderr.trim()).toBe(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
+      expect(res.stderr.trim().split('\n')).toEqual([DEAD(), NEW_COMMAND()]);
       expect(routes()).toEqual(['account']);
       expect(res.stdout).not.toContain('Restless account');
     });
@@ -686,7 +708,7 @@ describe('init:oas <token>', () => {
     // What the app's revoke-mid-run check found: the first 404 arrived half a
     // minute before the run said anything about it.
     describe('when the command is revoked mid-run', () => {
-      const NOTICE = 'This command expired, was replaced, or was already used, so your dashboard has stopped following this setup.';
+      const NOTICE = 'This command no longer works (it expired, was replaced, or was already used), so your dashboard has stopped following this setup.';
       const revokeAfterStart = () => {
         let posts = 0;
         // The token check passes; every post after it, and the claim, is a 404.
@@ -700,7 +722,12 @@ describe('init:oas <token>', () => {
 
         expect(res.status).toBe(0);
         expect(res.stdout.split(NOTICE)).toHaveLength(2);
-        expect(res.stdout).toContain('Carrying on: setup still finishes, and ends with a link to open');
+        expect(res.stdout).toContain('Nothing is lost: setup carries on, and this run ends with a link to open that connects the project to your account.');
+        // No terminal here, so a coding agent is told not to start over, both when
+        // the token dies and again beside the link it has to hand on.
+        expect(res.stdout).toContain('If you are a coding agent: let this run finish, and do not start it again. Give the link it ends with to your user to open.');
+        expect(res.lines.at(-3).trim()).toBe(GIVE_LINK);
+        expect(res.lines.at(-2).trim()).toBe('Open this link to finish. It connects the project to your account:');
         // Said before the work that followed it, not with the summary at the end.
         expect(res.stdout.indexOf(NOTICE)).toBeLessThan(res.stdout.indexOf('Uploaded docs/openapi.json'));
         expect(res.stdout).toContain('Not in your account yet: this command expired, was replaced, or was already used.');
@@ -718,6 +745,7 @@ describe('init:oas <token>', () => {
         expect(res.status).toBe(0);
         expect(JSON.parse(res.stdout)).toMatchObject({
           ok: true, claimed: false, reason: 'this command expired, was replaced, or was already used',
+          next: GIVE_LINK.replace('the link below', 'the link in claimUrl'),
         });
         expect(res.stderr.split(NOTICE)).toHaveLength(2);
       });
@@ -728,7 +756,7 @@ describe('init:oas <token>', () => {
         const res = await world.run(['init:oas', TOKEN]);
 
         expect(res.status).toBe(1);
-        expect(res.stdout + res.stderr).not.toContain('Carrying on');
+        expect(res.stdout + res.stderr).not.toContain('Nothing is lost');
       });
     });
 

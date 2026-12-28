@@ -6,7 +6,7 @@ import {
   activityFromSpinner, claimThroughSession, clearSessionToken, createSession, DONE_LINE, endpointFraction,
   findSessionToken, loadSessionToken, positionals, publicReason, safeLine, saveSessionToken, secretsFromArgv,
   sessionTokenFromArgv, accountLabel, fetchAccountLabel, labelDomain, resumeSession,
-  deadNotice, fallbackReason, EXPIRED_MESSAGE,
+  deadNotice, fallbackReason, EXPIRED_MESSAGE, MALFORMED_MESSAGE, AGENT_NEW_COMMAND, AGENT_GIVE_LINK, hasMangledInitToken,
 } from '../lib/onboarding-session.js';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
@@ -90,6 +90,35 @@ describe('finding the token', () => {
     expect(secretsFromArgv(argv('init', 'events', 'billing'))).toEqual([]);
     expect(secretsFromArgv(argv('init:events', 'billing'))).toEqual([]);
     expect(secretsFromArgv(argv('login', TOKEN))).toEqual([]);
+  });
+});
+
+describe('a token that was mangled on its way to a bare init', () => {
+  const mangled = (...words) => hasMangledInitToken(argv(...words));
+
+  it('is a word with a long run of hex in it that is not a token', () => {
+    expect(mangled('init', TOKEN.slice(0, 31))).toBe(true);
+    expect(mangled('init', `${TOKEN}0`)).toBe(true);
+    expect(mangled('init', TOKEN.toUpperCase())).toBe(true);
+    expect(mangled('init', `${TOKEN},`)).toBe(true);
+    expect(mangled('setup', TOKEN.slice(4))).toBe(true);
+    expect(mangled('init', '--agent', 'cursor', TOKEN.slice(0, 20))).toBe(true);
+  });
+
+  it('is not a good token, a short or ordinary word, a flag value, or another command', () => {
+    expect(mangled('init')).toBe(false);
+    expect(mangled('init', TOKEN)).toBe(false);
+    expect(mangled('init', TOKEN, TOKEN.slice(0, 31))).toBe(false);
+    expect(mangled('init', 'c0de')).toBe(false);
+    expect(mangled('init', 'f00dfeed99')).toBe(false);
+    expect(mangled('init', 'my-backend')).toBe(false);
+    expect(mangled('init', '--agent', TOKEN.slice(0, 31))).toBe(false);
+    expect(mangled('init', 'cli', TOKEN.slice(0, 31))).toBe(false);
+    expect(mangled('init', 'events', TOKEN.slice(0, 31))).toBe(false);
+    // `init oas` and `init:oas` say it themselves.
+    expect(mangled('init', 'oas', TOKEN.slice(0, 31))).toBe(false);
+    expect(mangled('init:oas', TOKEN.slice(0, 31))).toBe(false);
+    expect(mangled('key', TOKEN.slice(0, 31))).toBe(false);
   });
 });
 
@@ -577,15 +606,24 @@ describe('a token that dies mid-run', () => {
     expect(session.dead).toBe(true);
   });
 
-  it('covers a revoked command in every message about a dead token, and promises a link', () => {
+  it('covers a revoked command in every message about a dead token, and says what to do next', () => {
     const words = 'expired, was replaced, or was already used';
-    expect(EXPIRED_MESSAGE).toMatch(new RegExp(`^This command ${words}\\. Get a new one at .+/onboarding$`));
+    // Dead before any work: the next step is a new command, with its URL.
+    expect(EXPIRED_MESSAGE).toMatch(new RegExp(`^This command no longer works: it ${words}\\. Get a new one at .+/onboarding$`));
+    expect(MALFORMED_MESSAGE).toMatch(/^That isn't a token from your dashboard .+ Copy the whole command again from .+\/onboarding$/);
+    expect(AGENT_NEW_COMMAND).toMatch(/^If you are a coding agent: do not run this command again, and do not do the setup another way\. Ask your user to open .+\/onboarding and copy a new command\.$/);
+    // Dead mid-run: the work stands, so the next step is the claim link.
     expect(fallbackReason({ status: 404 })).toBe(`this command ${words}`);
     expect(fallbackReason({ status: 409 })).toBe('this command was already used for another project');
     expect(fallbackReason({ status: 0 })).toBe("we couldn't reach your dashboard session");
-    expect(deadNotice()[0]).toContain(`This command ${words}`);
-    expect(deadNotice('The dashboard command this setup started from')[0]).toContain(`started from ${words}`);
-    expect(deadNotice().join(' ')).toContain('ends with a link to open');
+    expect(deadNotice()).toHaveLength(2);
+    expect(deadNotice()[0]).toContain(`This command no longer works (it ${words})`);
+    expect(deadNotice()[1]).toContain('this run ends with a link to open that connects the project to your account');
+    expect(deadNotice('This command', { forAgent: true })[2]).toContain('If you are a coding agent: let this run finish, and do not start it again.');
+    const later = deadNotice('The dashboard command this setup started from', { forAgent: true, link: '`npx restless login`' });
+    expect(later[0]).toContain(`started from no longer works (it ${words})`);
+    expect(later[2]).toContain('carry on with the remaining steps, and do not run init again. Give the link `npx restless login` prints to your user to open.');
+    expect(AGENT_GIVE_LINK).toContain('Give the link below to your user to open');
   });
 });
 

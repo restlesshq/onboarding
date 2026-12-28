@@ -16,7 +16,8 @@ import { onReportedError, isFatalExit } from '../lib/errors.js';
 import {
   DONE_LINE, ONBOARDING_URL, positionals, findSessionToken, openSession, endpointFraction,
   claimThroughSession, publicReason,
-  fetchAccountLabel, EXPIRED_MESSAGE, deadNotice, fallbackReason,
+  fetchAccountLabel, EXPIRED_MESSAGE, MALFORMED_MESSAGE, deadNotice, fallbackReason,
+  readByAgent, AGENT_NEW_COMMAND, AGENT_GIVE_LINK,
 } from '../lib/onboarding-session.js';
 import { announceAccount, ACCOUNT_CHECK_FAILED } from './init-token.js';
 import generateOas from './generate-oas.js';
@@ -188,7 +189,7 @@ export async function runInitOas({
    * `page` is what the onboarding page shows instead, for a reason that quotes
    * something (a server's reply, a parser's complaint) the page shouldn't.
    */
-  function fail(reason, { details = [], code = 'unknown', userError = false, page = reason } = {}) {
+  function fail(reason, { details = [], code = 'unknown', userError = false, page = reason, next = null } = {}) {
     if (failed) return 1;
     failed = true;
     session?.error(publicReason(page));
@@ -196,20 +197,28 @@ export async function runInitOas({
     if (userError) debug.skipReport(`init-oas: ${code}`);
     telemetry.recordError(code);
     out.reason(reason);
+    // `next`: what to do about a failure that running this again won't fix.
+    // On stderr with the reason, where a coding agent looks first.
+    if (next) out.reason(next);
     for (const line of details) console.log(`  ${dim(line)}`);
-    if (asJson) out.result({ ok: false, error: reason });
+    if (asJson) out.result({ ok: false, error: reason, ...(next && { next }) });
     return 1;
   }
+
+  // A command that can't be used, whatever is wrong with it, has one way
+  // forward: a new one from the dashboard. A coding agent is told so in as
+  // many words, or it retries, or does the setup some other way.
+  const deadCommand = (reason) => fail(reason, { userError: true, next: readByAgent() ? AGENT_NEW_COMMAND : null });
 
   // ── 1. The token ────────────────────────────────────────────────
   const token = findSessionToken(argv);
   if (!token) {
     // Never echoed back: a mistyped token is still most of a token.
     const reason = positionals(argv).length
-      ? `That isn't a token from your dashboard (32 characters, 0-9 and a-f). Copy the whole command again from ${ONBOARDING_URL}`
+      ? MALFORMED_MESSAGE
       : `${COMMAND} needs the token from your dashboard. Copy the whole command from ${ONBOARDING_URL}`;
     console.log(oasUsage());
-    return fail(reason, { userError: true });
+    return deadCommand(reason);
   }
 
   const apiFlag = readFlag(argv, '--api');
@@ -225,7 +234,7 @@ export async function runInitOas({
   // No answer, no work.
   const label = await fetchAccountLabel({ token, fetchImpl });
   debug.log('init-oas.account', { ok: label.ok, status: label.ok ? 200 : label.status });
-  if (label.expired) return fail(EXPIRED_MESSAGE, { userError: true });
+  if (label.expired) return deadCommand(EXPIRED_MESSAGE);
   if (!label.ok) return fail(ACCOUNT_CHECK_FAILED, { code: 'network-unreachable' });
   const { account } = label;
   await announceAccount(account, { cwd });
@@ -237,16 +246,14 @@ export async function runInitOas({
   session.account = account;
   const checked = await session.check();
   debug.log('init-oas.token-check', { ok: checked.ok, status: checked.status });
-  if (checked.expired) {
-    return fail(EXPIRED_MESSAGE, { userError: true });
-  }
+  if (checked.expired) return deadCommand(EXPIRED_MESSAGE);
   // From here a dead token is news the moment it arrives (it was revoked, or
   // the page minted a new command in its place): the run goes on, but whoever is
   // watching the terminal shouldn't wait for the end to learn why it won't
   // finish on the page. Through `console.log`, so `--json` keeps its stdout.
   session.onDead = () => {
     debug.log('init-oas.token-died');
-    for (const line of deadNotice()) console.log(line);
+    for (const line of deadNotice('This command', { forAgent: readByAgent() })) console.log(line);
   };
 
   // A failure raised inside a step (`fatalError`) prints its own block on
@@ -466,11 +473,16 @@ export async function runInitOas({
       // failure was still an error, and the page would have shown that.
       session.handOff();
       debug.log('init-oas.claim-link', { status: claim.status, reason: claim.reason });
+      // The link is the whole of what is left, and a coding agent has to
+      // hand it over rather than run this again: the token it would run it
+      // with is the one that just failed.
+      const next = readByAgent() ? AGENT_GIVE_LINK : null;
       if (asJson) {
-        out.result({ ok: true, claimed: false, claimUrl: link.loginUrl, reason: why, ...summary });
+        out.result({ ok: true, claimed: false, claimUrl: link.loginUrl, reason: why, ...(next && { next: next.replace('the link below', 'the link in claimUrl') }), ...summary });
         return 0;
       }
       console.log(`  ${yellow('!')} Not in your account yet: ${why}.`);
+      if (next) console.log(`  ${next}`);
       console.log(`  ${bold('Open this link to finish. It connects the project to your account:')}`);
       console.log(link.loginUrl);
       return 0;

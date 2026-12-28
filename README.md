@@ -374,11 +374,34 @@ Your API is in Restless
 ```
 
 The token is single use and short lived: it expires an hour after the page
-shows it if nothing has run, and it claims exactly one project. If it has
-expired, been used, or been replaced by a newer command from the page, the
-command says so and stops before doing any work, and the page gives you a new
-one. The CLI keeps it out of your repo, out of its debug log,
-and out of telemetry.
+shows it if nothing has run, and it claims exactly one project. The CLI keeps
+it out of your repo, out of its debug log, and out of telemetry.
+
+## When the command no longer works
+
+A command that has expired, been used, or been replaced by a newer one from the
+page does nothing: it stops before any work, exits 1, and says where the next
+one comes from:
+
+```
+This command no longer works: it expired, was replaced, or was already used. Get a new one at https://app.restless.ai/onboarding
+```
+
+A token that was cut short or otherwise mangled on the way gets the same
+treatment, from `init:oas` and from `init` (which used to ignore it and run a
+plain setup):
+
+```
+That isn't a token from your dashboard (32 characters, 0-9 and a-f). Copy the whole command again from https://app.restless.ai/onboarding
+```
+
+Under a coding agent, or with no terminal, a second line tells the agent what
+to do: not to run the command again or do the setup some other way, and to ask
+you to open that page and copy a new command.
+
+A command that stops working partway through is different: the work so far
+stands, so the next step is a link, not a new command. The run says so when it
+finds out, carries on, and ends on a claim link for you to open (see below).
 
 ## Whose account
 
@@ -480,7 +503,8 @@ always.
 
 If the dashboard's command stops working partway (it expired, was replaced by
 a newer one, or was already used), the next of these commands says so on
-stderr and setup carries on: `npx restless login` then ends on a claim link.
+stderr and setup carries on: `npx restless login` then ends on a claim link,
+and tells the agent to hand that link to you rather than run `init` again.
 
 # MCP Events
 

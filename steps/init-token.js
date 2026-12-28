@@ -8,7 +8,8 @@ import { loadSettings } from '../lib/settings.js';
 import { loadOas } from '../lib/oas-auth.js';
 import { candidateUrl, findTestCandidates } from '../lib/test-endpoint.js';
 import {
-  DONE_LINE, EXPIRED_MESSAGE, deadNotice, openSession, resumeSession, saveSessionToken, clearSessionToken,
+  DONE_LINE, EXPIRED_MESSAGE, MALFORMED_MESSAGE, deadNotice, openSession, resumeSession, saveSessionToken, clearSessionToken,
+  sessionTokenFromArgv, hasMangledInitToken, readByAgent, AGENT_NEW_COMMAND, fallbackReason,
   endpointFraction, claimThroughSession, OWNED_LINE, fetchAccountLabel, labelDomain,
 } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
@@ -96,20 +97,44 @@ export async function welcomeNotes(session) {
   else if (site.notice) console.log('');
 }
 
+/**
+ * The end of an `init <token>` whose command can't be used: why, where the
+ * next one comes from, and for a coding agent, what to do about it. Exit 1,
+ * before any work.
+ */
+async function exitOnDeadCommand(message, why) {
+  console.log('');
+  console.log(red(`  ✗ ${message}`));
+  if (readByAgent()) console.log(`    ${AGENT_NEW_COMMAND}`);
+  console.log('');
+  // The user's to fix, with a new command. Not a failed setup worth a log.
+  debug.skipReport(`onboarding: ${why}`);
+  return debug.flushAndExit(1);
+}
+
+/**
+ * The token `init <token>` was given, or null for a plain `init`, which is
+ * every other command too.
+ *
+ * A word that is plainly a token gone wrong ends the run here. `init` used to
+ * ignore it and set the repo up with no account, which looks like success to
+ * a coding agent while the dashboard page that gave out the command waits.
+ */
+export async function initTokenOrExit(argv) {
+  const token = sessionTokenFromArgv(argv);
+  if (!token && hasMangledInitToken(argv)) await exitOnDeadCommand(MALFORMED_MESSAGE, 'malformed token');
+  return token;
+}
+
 async function accountOrExit(token) {
   const found = await fetchAccountLabel({ token });
   debug.log('onboarding.account', { ok: found.ok, status: found.ok ? 200 : found.status });
   if (found.ok) return found.account;
+  if (found.expired) return exitOnDeadCommand(EXPIRED_MESSAGE, 'expired token');
   console.log('');
-  if (found.expired) {
-    console.log(red(`  ✗ ${EXPIRED_MESSAGE}`));
-    // The user's to fix, with a new command. Not a failed setup worth a log.
-    debug.skipReport('onboarding: expired token');
-  } else {
-    console.log(red(`  ✗ ${ACCOUNT_CHECK_FAILED}`));
-    debug.log('error', { headline: ACCOUNT_CHECK_FAILED });
-    debug.reportAfterRetry();
-  }
+  console.log(red(`  ✗ ${ACCOUNT_CHECK_FAILED}`));
+  debug.log('error', { headline: ACCOUNT_CHECK_FAILED });
+  debug.reportAfterRetry();
   console.log('');
   return debug.flushAndExit(1);
 }
@@ -131,20 +156,13 @@ export async function openOnboardingOrExit(token) {
   session.account = account;
   const checked = await session.check();
   debug.log('onboarding.token-check', { ok: checked.ok, status: checked.status });
-  if (checked.expired) {
-    console.log('');
-    console.log(red(`  ✗ ${EXPIRED_MESSAGE}`));
-    console.log('');
-    // The user's to fix, with a new command. Not a failed setup worth a log.
-    debug.skipReport('onboarding: expired token');
-    await debug.flushAndExit(1);
-  }
+  if (checked.expired) await exitOnDeadCommand(EXPIRED_MESSAGE, 'expired token');
   // A token that dies from here on is said when it is first seen. Not at a
   // terminal, though: the guided flow owns the screen there, and a line
   // written under it would be drawn over. That run says it where it hands
   // out the claim link (`steps/setup-account.js`).
   if (!isInteractive()) {
-    session.onDead = () => process.stderr.write(`${deadNotice().join('\n')}\n`);
+    session.onDead = () => process.stderr.write(`${deadNotice('This command', { forAgent: readByAgent() }).join('\n')}\n`);
   }
   return session;
 }
@@ -339,6 +357,10 @@ export async function claimAtLogin({ session, artifacts, rootDir, projectId, set
   }
   if (claim.outcome !== 'claimed') {
     debug.log('login.session-fallback', { outcome: claim.outcome, reason: claim.reason });
+    // Why the playbook's last command ends on a link and not the done line.
+    // On stderr, so `--json` keeps its stdout. What to do with the link is
+    // said under it, by `login` itself.
+    process.stderr.write(`  ! Not connected through your dashboard: ${fallbackReason(claim)}. The link below finishes it instead.\n`);
     return { setupKey: claim.setupKey || setupKey };
   }
 
