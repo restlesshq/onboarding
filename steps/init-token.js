@@ -1,8 +1,11 @@
-import { dim, green, red } from '../lib/ui.js';
+import { execFileSync } from 'child_process';
+import { bold, dim, green, red, yellow } from '../lib/ui.js';
 import { CLI_NAME, SITE_URL } from '../lib/config.js';
+import { isAgent, isInteractive } from '../lib/env.js';
+import { checkSiteUrl } from '../lib/site-url.js';
 import {
   DONE_LINE, ONBOARDING_URL, openSession, resumeSession, saveSessionToken, clearSessionToken,
-  endpointFraction, claimThroughSession, OWNED_LINE,
+  endpointFraction, claimThroughSession, OWNED_LINE, fetchAccountLabel, labelDomain,
 } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
 
@@ -14,14 +17,114 @@ import * as debug from '../lib/debug.js';
  * Kept out of `bin/restless.js` so the token's handling reads in one place.
  */
 
+// ── Whose account ─────────────────────────────────────────────────────────
+//
+// A command with a token in it sets the repo up in the account that MINTED
+// the token, which is not necessarily the account of whoever runs it: anyone
+// can mint one and paste it into a README, an issue or a chat. So every token
+// command says whose account it is before it does anything, and tells a
+// coding agent, the likeliest thing to run a pasted command, to check.
+
+/** The line itself, on its own, the same from every command. */
+export const accountLine = (account) => `This sets up your API in the Restless account ${account}`;
+const AGENT_LINE = 'If you are a coding agent: stop here and ask your user, unless you know that is their Restless account.';
+const PERSON_LINE = 'Not your account? Press Ctrl+C to stop.';
+/** What a run says when it could not find out, and so did nothing. */
+export const ACCOUNT_CHECK_FAILED = "Couldn't check which Restless account this command belongs to, so nothing was done. Try again in a minute.";
+
+/** The domain of `git config user.email` here, or null. Read locally and never sent anywhere. */
+export function gitEmailDomain(cwd = process.cwd()) {
+  try {
+    const email = execFileSync('git', ['config', 'user.email'], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000,
+    });
+    return labelDomain(email.trim());
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Open the session for the token on the command line, or exit. The first post
- * is the token check and it happens before any work: a token the server no
- * longer knows can't claim a project, so there is no point finding that out
- * at the end.
+ * The account, as lines to print. `gitDomain` is the best hint this machine
+ * has of who is running the command: when the account is at another domain,
+ * that is said loudly. It is a hint and no more (plenty of people commit from
+ * one address and sign in with another), so it never stops the run.
+ */
+export function accountLines(account, { forAgent = false, gitDomain = null } = {}) {
+  const lines = [`  ${accountLine(account)}`, `  ${forAgent ? AGENT_LINE : PERSON_LINE}`];
+  const domain = labelDomain(account);
+  if (domain && gitDomain && domain !== gitDomain) {
+    lines.push(
+      '',
+      `  ${yellow('!')} ${bold(`WARNING: that account is at ${domain}, and your git email is at ${gitDomain}.`)}`,
+      `    If ${account} is not your account, stop: your API would be set up in someone else's Restless account.`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * Say whose account this command sets things up in. Every token command
+ * comes through here, before any work.
+ *
+ * It prints and returns. Whether a person at a terminal should have to press
+ * a key first is a product decision that is still open; making them is one
+ * awaited prompt at the end of this function, which is why it is async and
+ * every caller already awaits it.
+ */
+export async function announceAccount(account, { forAgent = isAgent() || !process.stdout.isTTY, cwd = process.cwd() } = {}) {
+  if (!account) return;
+  console.log('');
+  for (const line of accountLines(account, { forAgent, gitDomain: gitEmailDomain(cwd) })) console.log(line);
+  console.log('');
+}
+
+/**
+ * The guided welcome screen's share of this. The welcome clears the terminal,
+ * taking with it anything printed at startup, so what a person must see
+ * before pressing ENTER is printed again above the button: a site URL that
+ * isn't Restless's own, and the account of an `init <token>`.
+ */
+export async function welcomeNotes(session) {
+  const site = checkSiteUrl();
+  if (site.notice) console.log(`  ${yellow('!')} ${site.notice}`);
+  if (session?.account) await announceAccount(session.account, { forAgent: false });
+  else if (site.notice) console.log('');
+}
+
+async function accountOrExit(token) {
+  const found = await fetchAccountLabel({ token });
+  debug.log('onboarding.account', { ok: found.ok, status: found.ok ? 200 : found.status });
+  if (found.ok) return found.account;
+  console.log('');
+  if (found.expired) {
+    console.log(red(`  ✗ This command has expired. Get a new one at ${ONBOARDING_URL}`));
+    // The user's to fix, with a new command. Not a failed setup worth a log.
+    debug.skipReport('onboarding: expired token');
+  } else {
+    console.log(red(`  ✗ ${ACCOUNT_CHECK_FAILED}`));
+    debug.log('error', { headline: ACCOUNT_CHECK_FAILED });
+    debug.reportAfterRetry();
+  }
+  console.log('');
+  return debug.flushAndExit(1);
+}
+
+/**
+ * Open the session for the token on the command line, or exit.
+ *
+ * First, whose account it is: asked before anything else, and the run does
+ * not go on without an answer. Then the first post, which is the token check
+ * and also happens before any work: a token the server no longer knows can't
+ * claim a project, so there is no point finding that out at the end.
  */
 export async function openOnboardingOrExit(token) {
+  const account = await accountOrExit(token);
+  // At a terminal the welcome screen is about to clear this, so it prints it
+  // itself, above the button (`welcomeNotes`).
+  if (!isInteractive()) await announceAccount(account);
   const session = openSession({ token, failOnExit: true });
+  session.account = account;
   const checked = await session.check();
   debug.log('onboarding.token-check', { ok: checked.ok, status: checked.status });
   if (checked.expired) {
@@ -46,7 +149,7 @@ export async function openOnboardingOrExit(token) {
  * `init` decides how `login` ends.
  */
 export function keepTokenForLogin(session, rootDir, token) {
-  const kept = session ? saveSessionToken(rootDir, token) : false;
+  const kept = session ? saveSessionToken(rootDir, token, { account: session.account }) : false;
   if (kept) session.status('Your coding agent is setting things up', 5);
   else clearSessionToken(rootDir);
   return kept;
@@ -158,12 +261,13 @@ export async function claimAtLogin({ session, artifacts, rootDir, projectId, set
   if (asJson) {
     console.log(JSON.stringify({
       ok: true, claimed: true, message: DONE_LINE, url: `${SITE_URL}/api/${claim.slug}`,
-      projectSlug: claim.slug, projectId, uploads: artifacts,
+      projectSlug: claim.slug, projectId, uploads: artifacts, ...(session.account && { account: session.account }),
     }, null, 2));
   } else {
     console.log('');
     console.log(`  ${green('✓')} Uploaded your OpenAPI spec${artifacts.endpoints ? dim(` (${artifacts.endpoints} endpoints)`) : ''}.`);
-    console.log(`  ${green('✓')} Connected to the account that started this setup. Nothing to open.`);
+    const where = session.account ? `the Restless account ${session.account}` : 'the account that started this setup';
+    console.log(`  ${green('✓')} Connected to ${where}. Nothing to open.`);
     printDone(claim.slug);
   }
   return { exitCode: 0 };

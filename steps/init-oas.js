@@ -16,7 +16,9 @@ import { onReportedError, isFatalExit } from '../lib/errors.js';
 import {
   DONE_LINE, ONBOARDING_URL, positionals, findSessionToken, openSession, endpointFraction,
   claimThroughSession, publicReason,
+  fetchAccountLabel,
 } from '../lib/onboarding-session.js';
+import { announceAccount, ACCOUNT_CHECK_FAILED } from './init-token.js';
 import generateOas from './generate-oas.js';
 import { provisionProjectKey } from './prepare-account.js';
 import * as debug from '../lib/debug.js';
@@ -223,10 +225,23 @@ export async function runInitOas({
     return fail(`--api ${apiFlag.value}: no such directory here.`, { userError: true });
   }
 
-  // ── 2. Is it live? ──────────────────────────────────────────────
+  // ── 2. Whose account is it? ─────────────────────────────────────
+  // Before anything else, the first post included. This command asks nothing
+  // and signs nobody in, so the one thing between a pasted command and an API
+  // landing in a stranger's account is saying whose account the token is for.
+  // No answer, no work.
+  const label = await fetchAccountLabel({ token, fetchImpl });
+  debug.log('init-oas.account', { ok: label.ok, status: label.ok ? 200 : label.status });
+  if (label.expired) return fail(`This command has expired. Get a new one at ${ONBOARDING_URL}`, { userError: true });
+  if (!label.ok) return fail(ACCOUNT_CHECK_FAILED, { code: 'network-unreachable' });
+  const { account } = label;
+  await announceAccount(account, { cwd });
+
+  // ── 3. Is it live? ──────────────────────────────────────────────
   // The first post doubles as the token check, before any work: a dead token
   // can't claim, so everything after this would be for nothing.
   session = openSession({ token, failOnExit: true, fetchImpl });
+  session.account = account;
   const checked = await session.check();
   debug.log('init-oas.token-check', { ok: checked.ok, status: checked.status });
   if (checked.expired) {
@@ -411,6 +426,7 @@ export async function runInitOas({
     if (claim.outcome === 'unstaged') return uploadFailed(claim.error);
 
     const summary = {
+      account,
       projectId,
       oasFile: api.oasFile,
       endpoints: artifacts.endpoints,
@@ -423,6 +439,7 @@ export async function runInitOas({
 
     console.log('');
     console.log(`  ${green('✓')} Uploaded ${bold(api.oasFile)} ${dim(`(${plural(artifacts.endpoints, 'endpoint')})`)}.`);
+    if (claim.outcome === 'claimed') console.log(`  ${green('✓')} Connected to the Restless account ${bold(account)}.`);
     if (envRel) {
       console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
     }

@@ -11,6 +11,7 @@ import { runAI, loadPrompt, languagePromptVars, setProvider } from '../lib/ai.js
 import { createPlanManager } from '../lib/runner.js';
 import { resolveProjectDirs, findGitRoot } from '../lib/project.js';
 import { envKeyCheck } from '../lib/env-git.js';
+import { guardSiteUrl } from '../lib/site-url.js';
 import { countOperations } from '../lib/oas-parse.js';
 import { readSpecForUpload } from '../lib/oas-bundle.js';
 import { setGitRoot } from '../lib/pathGuard.js';
@@ -56,6 +57,7 @@ import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/
 import { sessionTokenFromArgv, secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
 import {
   openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin,
+  welcomeNotes,
 } from '../steps/init-token.js';
 
 // Initialize debug capture FIRST, before anything else writes to stdout -
@@ -64,6 +66,7 @@ import {
 // debug log stores argv. It is handed over here so the log never holds it.
 const debugEnabled = debug.init({ argv: process.argv, secrets: secretsFromArgv(process.argv) });
 debug.attachExitHandlers();
+guardSiteUrl();
 // A run that fails offers to send its log to the team on the way out.
 bugReport.install();
 
@@ -727,6 +730,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
     agentSlug,
     languages: agentLanguages,
     onboarding: tokenKept,
+    account: planSession?.account,
   }));
   debug.log('init.agent-plan', { agent: agentSlug, rootDir: agentRoot, onboarding: tokenKept });
   await debug.flushAndExit(0);
@@ -784,6 +788,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   await typeLine(`  ${bold('Ready to supercharge your API?')}`);
   console.log('');
 
+  await welcomeNotes(onboarding);
   // Boxed CTA: the focal point of the welcome. The trailing ⏎ pulses while
   // we wait for input, so we hide the native blinking cursor - one cue
   // instead of two. Box, label, and ⏎ all use the brand blue so the

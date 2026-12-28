@@ -42,7 +42,7 @@ describe('init:oas <token>', () => {
         world.calls.length = 0;
         const res = await world.run(args);
         expect(res.status).toBe(1);
-        expect(world.calls[0]).toMatchObject({ route: 'events', body: { token: TOKEN } });
+        expect(world.calls.find((c) => c.route === 'events')).toMatchObject({ body: { token: TOKEN } });
       }
     });
 
@@ -55,9 +55,9 @@ describe('init:oas <token>', () => {
 
       expect(res.status).toBe(1);
       expect(res.stderr.trim()).toBe(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
-      // One request, the check itself, and nothing registered or written.
-      expect(world.calls).toHaveLength(1);
-      expect(world.calls[0]).toMatchObject({
+      // Whose account, then the check itself, and nothing registered or written.
+      expect(routes()).toEqual(['account', 'events']);
+      expect(world.calls[1]).toMatchObject({
         route: 'events', body: { token: TOKEN, kind: 'status', message: 'Started', progress: 1 },
       });
       expect(fs.existsSync(path.join(world.repo, '.env'))).toBe(false);
@@ -65,6 +65,166 @@ describe('init:oas <token>', () => {
       expect(res.stdout).not.toContain('submit-debug');
       expect(world.debugLog()).toContain('report.skip');
     });
+  });
+
+  // Anyone can mint a command in their own account and get someone else, or
+  // their coding agent, to run it. So the command says whose account it is
+  // before it does anything, and does nothing without knowing.
+  describe('whose account the token belongs to', () => {
+    const ACCOUNT_LINE = '  This sets up your API in the Restless account g***@example.com';
+    const AGENT_LINE = '  If you are a coding agent: stop here and ask your user, unless you know that is their Restless account.';
+    const NO_LABEL = "Couldn't check which Restless account this command belongs to, so nothing was done. Try again in a minute.";
+    const git = (...args) => execFileSync('git', args, { cwd: world.repo, encoding: 'utf8' });
+    beforeEach(() => {
+      world.mappedRepo();
+      world.installCodex();
+    });
+
+    it('is asked first and printed on its own line before any work, with what an agent must do', async () => {
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(routes()[0]).toBe('account');
+      expect(world.calls[0].body).toEqual({ token: TOKEN });
+      expect(world.calls[0].url).not.toContain(TOKEN);
+      // Before the token check, the registration and the upload.
+      for (const later of ['events', 'init', 'oas', 'claim']) expect(routes().indexOf('account')).toBeLessThan(routes().indexOf(later));
+
+      const lines = res.stdout.split('\n');
+      const at = lines.indexOf(ACCOUNT_LINE);
+      expect(at).toBeGreaterThan(-1);
+      // No TTY here, so the reader may be an agent.
+      expect(lines[at + 1]).toBe(AGENT_LINE);
+      expect(at).toBeLessThan(lines.findIndex((l) => l.includes('getting your OpenAPI file')));
+      expect(at).toBeLessThan(lines.findIndex((l) => l.includes('Uploaded docs/openapi.json')));
+      // And where it went, at the end, for a reader who only sees the end.
+      expect(res.stdout).toContain('Connected to the Restless account g***@example.com.');
+      expect(res.stdout).not.toContain('WARNING');
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+    });
+
+    it('goes to stderr and into the JSON with --json', async () => {
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+      expect(JSON.parse(res.stdout)).toMatchObject({ ok: true, account: 'g***@example.com' });
+      expect(res.stderr).toContain(ACCOUNT_LINE);
+      expect(res.stderr).toContain(AGENT_LINE);
+    });
+
+    it('treats a 404 as an expired command, and stops there', async () => {
+      world.routes.account = () => ({ status: 404, body: { error: 'unknown_session' } });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stderr.trim()).toBe(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+      expect(routes()).toEqual(['account']);
+      expect(res.stdout).not.toContain('Restless account');
+    });
+
+    for (const [name, answer] of [
+      ['a server error', { status: 503, body: { error: 'failed' } }],
+      ['a rate limit', { status: 429, body: { error: 'rate_limited' } }],
+    ]) {
+      it(`does no work without a label: ${name} is retried once, then the run exits non-zero`, async () => {
+        world.routes.account = () => answer;
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(1);
+        expect(res.stderr.trim()).toBe(NO_LABEL);
+        // Two tries, and nothing else: no token check, no project, no key on disk.
+        expect(routes()).toEqual(['account', 'account']);
+        expect(fs.existsSync(path.join(world.repo, '.env'))).toBe(false);
+        expect(res.stdout).not.toContain('Your API is in Restless');
+      });
+    }
+
+    it('does no work when the answer has no label in it', async () => {
+      world.routes.account = () => ({ status: 200, body: {} });
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+
+      expect(res.status).toBe(1);
+      expect(JSON.parse(res.stdout)).toEqual({ ok: false, error: NO_LABEL });
+      expect(routes()).toEqual(['account']);
+    });
+
+    it('carries on when the second try answers', async () => {
+      let n = 0;
+      world.routes.account = () => (++n === 1 ? { status: 500, body: {} } : { status: 200, body: { account: 'g***@example.com' } });
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain(ACCOUNT_LINE);
+      expect(routes().slice(0, 3)).toEqual(['account', 'account', 'events']);
+    });
+
+    it('prints a label as plain text, whatever the server put in it', async () => {
+      world.routes.account = () => ({ status: 200, body: { account: '\u001b[2Kg***@example.com\r' } });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.stdout.split('\n')).toContain(ACCOUNT_LINE);
+    });
+
+    it('warns loudly, and still runs, when the account is at another domain than the git email', async () => {
+      git('config', 'user.email', 'dev@acme.test');
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      const lines = res.stdout.split('\n');
+      const at = lines.indexOf(ACCOUNT_LINE);
+      expect(lines.slice(at, at + 5)).toEqual([
+        ACCOUNT_LINE,
+        AGENT_LINE,
+        '',
+        '  ! WARNING: that account is at example.com, and your git email is at acme.test.',
+        "    If g***@example.com is not your account, stop: your API would be set up in someone else's Restless account.",
+      ]);
+      // The git email is read here and compared here. It is sent nowhere.
+      expect(JSON.stringify(world.calls)).not.toContain('acme.test');
+    });
+
+    it('says nothing more when the domains match, or there is no git email to compare', async () => {
+      const none = await world.run(['init:oas', TOKEN]);
+      expect(none.stdout).not.toContain('WARNING');
+
+      git('config', 'user.email', 'Greta@Example.com');
+      const same = await world.run(['init:oas', TOKEN]);
+      expect(same.stdout).toContain(ACCOUNT_LINE);
+      expect(same.stdout).not.toContain('WARNING');
+    });
+  });
+
+  // A run that has failed, or was stopped, must not go on posting: every post
+  // keeps its token alive.
+  describe('a run that fails or is stopped', () => {
+    it('posts nothing after its error, and exits', async () => {
+      world.codeRepo();
+      // No coding agent on PATH: the run fails after the token check.
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(world.posts().at(-1).kind).toBe('error');
+      expect(world.posts().filter((p) => p.kind === 'error')).toHaveLength(1);
+    });
+
+    it.skipIf(process.platform === 'win32')('stops its heartbeat and exits promptly when it is killed mid-run', async () => {
+      world.codeRepo();
+      // A model run that outlasts the test: the heartbeat is the only thing posting.
+      world.installCodex({ apis: [PETS_API], spec: SPEC, delayMs: 20_000 });
+      const { child, done } = world.start(['init:oas', TOKEN]);
+      const until = async (check) => { while (!check()) await new Promise((r) => setTimeout(r, 50)); };
+      await until(() => world.posts('activity').length >= 1);
+
+      const killedAt = Date.now();
+      child.kill('SIGTERM');
+      const res = await done;
+
+      expect(Date.now() - killedAt).toBeLessThan(5000);
+      expect(res.status).toBe(143);
+      // The page is told, once, and that is the last post.
+      expect(world.posts().at(-1)).toEqual({ token: TOKEN, kind: 'error', message: 'Setup stopped before it finished' });
+      const sent = world.calls.length;
+      // Longer than a heartbeat: nothing is left running that could post.
+      await new Promise((r) => setTimeout(r, 3500));
+      expect(world.calls).toHaveLength(sent);
+    }, 30_000);
   });
 
   describe('the happy path', () => {
@@ -83,8 +243,8 @@ describe('init:oas <token>', () => {
         `${world.siteUrl}/api/pets`,
       ]);
 
-      // The token check comes first, before the project exists.
-      expect(routes()[0]).toBe('events');
+      // Whose account comes first, then the token check, both before the project exists.
+      expect(routes().slice(0, 2)).toEqual(['account', 'events']);
       expect(world.posts()[0]).toEqual({ token: TOKEN, kind: 'status', message: 'Started', progress: 1 });
       expect(routes().indexOf('events')).toBeLessThan(routes().indexOf('init'));
       // It sends no test requests, so the page is never told which project to watch for them.
@@ -259,6 +419,7 @@ describe('init:oas <token>', () => {
         message: 'Your API is in Restless',
         url: `${world.siteUrl}/api/pets`,
         projectSlug: 'pets',
+        account: 'g***@example.com',
         projectId: 'p1',
         oasFile: 'docs/openapi.json',
         endpoints: 2,

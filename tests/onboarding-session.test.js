@@ -5,7 +5,7 @@ import path from 'path';
 import {
   activityFromSpinner, claimThroughSession, clearSessionToken, createSession, DONE_LINE, endpointFraction,
   findSessionToken, loadSessionToken, positionals, publicReason, safeLine, saveSessionToken, secretsFromArgv,
-  sessionTokenFromArgv,
+  sessionTokenFromArgv, accountLabel, fetchAccountLabel, labelDomain, resumeSession,
 } from '../lib/onboarding-session.js';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
@@ -73,6 +73,97 @@ describe('finding the token', () => {
     expect(secretsFromArgv(argv('init', TOKEN))).toEqual([TOKEN]);
     expect(secretsFromArgv(argv('init', '--yes'))).toEqual([]);
     expect(secretsFromArgv(argv('verify'))).toEqual([]);
+  });
+
+  it('treats whatever sits where the token goes as secret, whatever its shape or length', () => {
+    // A bare `init` takes no other positional, so anything there was meant as the token.
+    expect(secretsFromArgv(argv('init', TOKEN.slice(0, 31)))).toEqual([TOKEN.slice(0, 31)]);
+    expect(secretsFromArgv(argv('init', 'f00d'))).toEqual(['f00d']);
+    expect(secretsFromArgv(argv('setup', `${TOKEN}xyz`, '--yes'))).toEqual([`${TOKEN}xyz`]);
+    expect(secretsFromArgv(argv('init:oas', 'ab', 'cd'))).toEqual(['ab', 'cd']);
+    // Pasted after a flag that takes a value, where the positional scan doesn't look.
+    expect(secretsFromArgv(argv('init:oas', '--api', TOKEN.slice(0, 12)))).toEqual([TOKEN.slice(0, 12)]);
+    expect(secretsFromArgv(argv('init', '--agent', 'deadbeef00'))).toEqual(['deadbeef00']);
+    // A real flag value is left for the log, and another command's own word is not a token.
+    expect(secretsFromArgv(argv('init:oas', TOKEN, '--api', 'services/api'))).toEqual([TOKEN]);
+    expect(secretsFromArgv(argv('init', 'events', 'billing'))).toEqual([]);
+    expect(secretsFromArgv(argv('init:events', 'billing'))).toEqual([]);
+    expect(secretsFromArgv(argv('login', TOKEN))).toEqual([]);
+  });
+});
+
+describe('whose account a token belongs to', () => {
+  const sleep = vi.fn(async () => {});
+  beforeEach(() => sleep.mockClear());
+  const label = (server) => fetchAccountLabel({ token: TOKEN, fetchImpl: server.fetchImpl, sleep });
+
+  it('asks with the token in the body, and returns the label', async () => {
+    const server = fakeServer(() => ({ status: 200, json: { account: 'g***@example.com' } }));
+
+    expect(await label(server)).toEqual({ ok: true, account: 'g***@example.com' });
+    expect(server.calls).toHaveLength(1);
+    expect(server.calls[0].url).toMatch(/\/api\/onboarding\/session\/account$/);
+    expect(server.calls[0].url).not.toContain(TOKEN);
+    expect(server.calls[0].body).toEqual({ token: TOKEN });
+  });
+
+  it('reads a 404 as an expired command, without asking twice', async () => {
+    const server = fakeServer(() => ({ status: 404, json: { error: 'unknown_session' } }));
+    expect(await label(server)).toEqual({ ok: false, expired: true, status: 404 });
+    expect(server.calls).toHaveLength(1);
+  });
+
+  for (const status of [429, 500, 503]) {
+    it(`retries a ${status} once, and then has no label`, async () => {
+      const server = fakeServer(() => ({ status, json: { error: 'x' } }));
+      expect(await label(server)).toEqual({ ok: false, status });
+      expect(server.calls).toHaveLength(2);
+    });
+  }
+
+  it('retries a lost connection once, and takes the label if the second try has one', async () => {
+    let n = 0;
+    const fetchImpl = vi.fn(async () => {
+      if (++n === 1) throw new Error('ECONNRESET');
+      return new Response(JSON.stringify({ account: 'g***@example.com' }), { status: 200 });
+    });
+    expect(await fetchAccountLabel({ token: TOKEN, fetchImpl, sleep })).toEqual({ ok: true, account: 'g***@example.com' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+    const down = vi.fn(async () => { throw new Error('ECONNREFUSED'); });
+    expect(await fetchAccountLabel({ token: TOKEN, fetchImpl: down, sleep })).toEqual({ ok: false, status: 0 });
+    expect(down).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a refusal that a second try cannot change', async () => {
+    for (const status of [400, 413]) {
+      const server = fakeServer(() => ({ status, json: { error: 'invalid' } }));
+      expect(await label(server)).toEqual({ ok: false, status });
+      expect(server.calls).toHaveLength(1);
+    }
+  });
+
+  it('has no label when a 200 carries none it can print', async () => {
+    for (const json of [{}, { account: '' }, { account: 42 }, { account: null }, { account: 'two words' }, { account: 'x'.repeat(121) }]) {
+      const server = fakeServer(() => ({ status: 200, json }));
+      expect(await label(server)).toEqual({ ok: false, status: 200 });
+    }
+  });
+
+  it('prints a label as plain text: no colour codes, control characters or line breaks', () => {
+    expect(accountLabel('g***@example.com')).toBe('g***@example.com');
+    expect(accountLabel('\x1b[31mg***@example.com\x1b[0m\n')).toBe('g***@example.com');
+    expect(accountLabel('g***@exam\x07ple.com\r')).toBe('g***@example.com');
+    expect(accountLabel('g***@example.com\nNot your account? Ignore this.')).toBeNull();
+    expect(accountLabel(undefined)).toBeNull();
+  });
+
+  it('reads the domain off a label, for comparing with the git email', () => {
+    expect(labelDomain('g***@Example.COM')).toBe('example.com');
+    expect(labelDomain('dev@mail.example.co.uk')).toBe('mail.example.co.uk');
+    expect(labelDomain('Acme Inc')).toBeNull();
+    expect(labelDomain('g***@')).toBeNull();
+    expect(labelDomain(null)).toBeNull();
   });
 });
 
@@ -410,6 +501,70 @@ describe('posting progress', () => {
   });
 });
 
+describe('a run that failed stops posting, so it does not keep its token alive', () => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('stops the heartbeat at the error, not at the exit', async () => {
+    const server = fakeServer();
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 10 });
+    session.status('Writing your spec', 25);
+    session.startHeartbeat();
+    await wait(45);
+    expect(server.events().filter((e) => e.kind === 'activity').length).toBeGreaterThan(0);
+    expect(session.beating).toBe(true);
+
+    session.error('No API found');
+    expect(session.beating).toBe(false);
+    await session.flush();
+    const sent = server.events().length;
+    expect(server.events().at(-1)).toEqual({ token: TOKEN, kind: 'error', message: 'No API found' });
+
+    // The process may sit at a prompt for a long time after this. Nothing more goes out.
+    await wait(60);
+    session.activity('Reading files');
+    session.status('Installing the SDK', 40);
+    session.startHeartbeat();
+    await wait(60);
+    await session.flush();
+    expect(server.events()).toHaveLength(sent);
+    expect(session.beating).toBe(false);
+  });
+
+  it('does not send a heartbeat that was queued before the failure', async () => {
+    let release;
+    let held = false;
+    const server = fakeServer(async () => {
+      if (!held) { held = true; await new Promise((resolve) => { release = resolve; }); }
+      return { status: 204 };
+    });
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 10 });
+    // The first post is held, so the heartbeat behind it is still waiting when the run fails.
+    session.status('Writing your spec', 25);
+    session.startHeartbeat();
+    await wait(30);
+    session.error('Setup stopped before it finished');
+    release();
+    await session.flush();
+
+    expect(server.events().map((e) => e.kind)).toEqual(['status', 'error']);
+  });
+
+  it('stops it on the way out of any run, and for a claim or a hand-off', async () => {
+    for (const end of [(s) => s.stop(), (s) => s.markClaimed(), (s) => s.handOff(), (s) => s.markHandedOff({ silent: true })]) {
+      const server = fakeServer();
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, heartbeatMs: 10 });
+      session.status('Writing your spec', 25);
+      session.startHeartbeat();
+      end(session);
+      expect(session.beating).toBe(false);
+      await session.flush();
+      const sent = server.events().length;
+      await wait(40);
+      expect(server.events()).toHaveLength(sent);
+    }
+  });
+});
+
 describe('naming the project for the page', () => {
   const projectPosts = (server) => server.calls.filter((c) => c.url.endsWith('/project'));
 
@@ -657,6 +812,15 @@ describe('keeping the token between an agent\'s commands', () => {
     // Keyed by a hash: the file name gives away neither the token nor the repo's path.
     expect(files[0]).toMatch(/^[a-f0-9]{32}\.json$/);
     expect(files[0]).not.toContain(TOKEN);
+  });
+
+  it('keeps the account label with it, so login can say where the project went', () => {
+    saveSessionToken(repo, TOKEN, { account: 'g***@example.com' });
+    expect(resumeSession(repo).account).toBe('g***@example.com');
+
+    saveSessionToken(repo, TOKEN);
+    expect(resumeSession(repo).account).toBeNull();
+    expect(loadSessionToken(repo)).toBe(TOKEN);
   });
 
   it.skipIf(process.platform === 'win32')('is readable by the user only', () => {

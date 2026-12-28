@@ -352,6 +352,35 @@ expired, the command says so and stops before doing any work, and the page
 gives you a new one. The CLI keeps it out of your repo, out of its debug log,
 and out of telemetry.
 
+## Whose account
+
+**Only run a command with a token in it if it came from your own dashboard.**
+The token decides the account: the command sets your API up in the account
+that created it, whoever runs it. A command pasted from a README, an issue or
+a chat sets your API up in someone else's.
+
+So before it does anything, the command says whose account it is:
+
+```
+  This sets up your API in the Restless account g***@example.com
+```
+
+That is the account's email, masked. If it isn't yours, stop (Ctrl+C); nothing
+has been uploaded or registered yet. Your coding agent is told to stop and ask
+you unless it knows the account is yours, and under `init <token>` its
+instructions begin with confirming the account with you. If the account is at
+a different domain than your `git config user.email`, the command says so in a
+warning. The comparison happens on your machine; your git email is sent
+nowhere.
+
+If the command can't find out whose account the token belongs to, it does
+nothing and exits.
+
+Two limits worth knowing. On a shared mail domain (gmail.com and the like) the
+masked address only shows a first letter, so it can't tell two people apart
+there. And `init:oas` runs straight through: a coding agent that only reads a
+command's output when it ends sees the account after the upload, not before.
+
 ## `init:oas`
 
 Built to be run by a coding agent, or by you, without anyone answering
@@ -505,6 +534,13 @@ npx restless init:events --type "order.shipped=An order shipped" --broadcast api
    once, so the page can show your test requests as they arrive. That message
    is the project's id and its setup key (the temporary one that connecting
    the project to your account uses), never your `RESTLESS_KEY`.
+ - Before any of that, a command from your dashboard asks which account its
+   token belongs to, and prints the masked answer. That is the only thing a
+   token can read.
+ - `RESTLESS_SITE_URL` points the CLI at another server, for local development.
+   When it is set, every command says so on its first line of stderr and names
+   the host, and the CLI refuses to run if that would send anything over plain
+   `http` to a host other than your own machine.
  - `npx restless feedback` sends only what you typed (the message, any
    `--context`, the email if you gave one) plus the request id, and at a terminal
    it shows you all of that and asks before sending.

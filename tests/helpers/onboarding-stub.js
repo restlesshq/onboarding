@@ -35,6 +35,9 @@ export const PETS_API = {
   existingOasFile: null, endpoints: ['GET /pets', 'GET /pets/:id'], internalEndpoints: [],
 };
 
+const SITE_NOTICE_RE = /^Note: RESTLESS_SITE_URL is set, [^\n]*\n/;
+/** What the stub answers for the minting account's label. */
+export const ACCOUNT = 'g***@example.com';
 export const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 
 // `codex exec --json -C <cwd> -`: the prompt on stdin, protocol events on stdout.
@@ -81,6 +84,8 @@ export async function createWorld() {
   const routes = {
     // 204: the token is live and the post was taken.
     events: () => ({ status: 204 }),
+    // The masked label of the account that minted the token. Asked first.
+    account: () => ({ status: 200, body: { account: ACCOUNT } }),
     // 204: the token now names this project, or already did.
     project: () => ({ status: 204 }),
     claim: () => ({ status: 200, body: { claimed: true, project_slug: 'pets' } }),
@@ -96,6 +101,7 @@ export async function createWorld() {
   const routeFor = (url) => {
     if (url === '/api/onboarding/session/events') return 'events';
     if (url === '/api/onboarding/session/claim') return 'claim';
+    if (url === '/api/onboarding/session/account') return 'account';
     if (url === '/api/onboarding/session/project') return 'project';
     if (url === '/api/projects/init') return 'init';
     if (/^\/api\/projects\/[^/]+\/oas$/.test(url)) return 'oas';
@@ -211,9 +217,15 @@ export async function createWorld() {
     },
 
     // Async spawn: spawnSync would block the stub server this process is running.
-    run(args, { env = {}, cwd = repo } = {}) {
-      return new Promise((resolve) => {
-        const child = spawn(process.execPath, [CLI, ...args], {
+    run(args, options) {
+      return world.start(args, options).done;
+    },
+
+    /** `run`, with the child handed back too, for a test that stops the run midway. */
+    start(args, { env = {}, cwd = repo } = {}) {
+      let child;
+      const done = new Promise((resolve) => {
+        child = spawn(process.execPath, [CLI, ...args], {
           cwd,
           env: {
             // A known PATH, so whether `claude` or `codex` is installed on the
@@ -243,10 +255,15 @@ export async function createWorld() {
         child.on('close', (status) => resolve({
           status,
           stdout: plain(stdout),
-          stderr: plain(stderr),
+          // Every run here points RESTLESS_SITE_URL at the stub, and the CLI
+          // says so on stderr before anything else. That one line is kept
+          // apart, so `stderr` is what the command itself had to say.
+          stderr: plain(stderr).replace(SITE_NOTICE_RE, ''),
+          siteNotice: (plain(stderr).match(SITE_NOTICE_RE) || [''])[0].trim(),
           lines: plain(stdout).split('\n').filter((l) => l.trim()),
         }));
       });
+      return { child, done };
     },
 
     async close() {

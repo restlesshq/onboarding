@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { createWorld, SPEC, TOKEN } from './helpers/onboarding-stub.js';
@@ -40,6 +41,118 @@ describe('init <token> inside a coding agent', () => {
     expect(world.posts().at(-1).progress).toBe(5);
   });
 
+  describe('whose account the token belongs to', () => {
+    const ACCOUNT_LINE = '  This sets up your API in the Restless account g***@example.com';
+    const AGENT_LINE = '  If you are a coding agent: stop here and ask your user, unless you know that is their Restless account.';
+
+    it('is asked first, printed above the playbook, and the playbook opens by confirming it with the user', async () => {
+      const res = await agent(['init', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(world.calls.map((c) => c.route).slice(0, 2)).toEqual(['account', 'events']);
+      expect(world.calls[0].body).toEqual({ token: TOKEN });
+
+      const lines = res.stdout.split('\n');
+      const at = lines.indexOf(ACCOUNT_LINE);
+      expect(at).toBeGreaterThan(-1);
+      expect(lines[at + 1]).toBe(AGENT_LINE);
+      expect(at).toBeLessThan(lines.findIndex((l) => l.startsWith('# Restless setup - instructions for')));
+
+      // The step the token path had dropped: confirm the account before doing anything.
+      const confirm = res.stdout.indexOf('## First - confirm whose Restless account this is');
+      expect(confirm).toBeGreaterThan(-1);
+      expect(confirm).toBeLessThan(res.stdout.indexOf('## Step 1'));
+      const section = res.stdout.slice(confirm, res.stdout.indexOf('## What we already know'));
+      expect(section).toContain('connects the project to the Restless account `g***@example.com`');
+      expect(section).toMatch(/wait\s+for them to confirm it is their account before you run or change anything/);
+      expect(section).toContain("If it isn't theirs, or they don't recognize it, stop here.");
+    });
+
+    it('is said again by login, as where the project went', async () => {
+      await agent(['init', TOKEN]);
+      world.writeRepo('.restless/openapi.json', SPEC);
+      await agent(['register', '--oas', '.restless/openapi.json', '--name', 'Pets']);
+      await agent(['key', '--json']);
+
+      const res = await agent(['login']);
+      expect(res.stdout).toContain('Connected to the Restless account g***@example.com. Nothing to open.');
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+      // Asked once, by init. The later commands don't ask again.
+      expect(world.calls.filter((c) => c.route === 'account')).toHaveLength(1);
+    });
+
+    it('hands over no playbook, and keeps no token, when the account cannot be checked', async () => {
+      world.routes.account = () => ({ status: 503, body: { error: 'failed' } });
+      const res = await agent(['init', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain("Couldn't check which Restless account this command belongs to, so nothing was done.");
+      expect(res.stdout).not.toContain('instructions for');
+      // One retry, and not even the token check after it.
+      expect(world.calls.map((c) => c.route)).toEqual(['account', 'account']);
+      expect(stored()).toEqual([]);
+    });
+
+    it('treats a 404 as an expired command', async () => {
+      world.routes.account = () => ({ status: 404, body: { error: 'unknown_session' } });
+      const res = await agent(['init', TOKEN]);
+
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+      expect(res.stdout).not.toContain('instructions for');
+      expect(world.calls.map((c) => c.route)).toEqual(['account']);
+    });
+
+    it('warns above the playbook when the account is at another domain than the git email', async () => {
+      execFileSync('git', ['config', 'user.email', 'dev@acme.test'], { cwd: world.repo });
+      const res = await agent(['init', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('  ! WARNING: that account is at example.com, and your git email is at acme.test.');
+      expect(res.stdout.indexOf('WARNING')).toBeLessThan(res.stdout.indexOf('# Restless setup'));
+    });
+
+    it('asks nothing, and adds nothing to the playbook, without a token', async () => {
+      const res = await agent(['init']);
+      expect(world.calls).toEqual([]);
+      expect(res.stdout).not.toContain('Restless account');
+      expect(res.stdout).not.toContain('## First');
+    });
+  });
+
+  // The debug log stores argv. Whatever was typed where the token goes is
+  // kept out of it, a complete token or not.
+  describe('what was typed in the token position never reaches the debug log', () => {
+    for (const [name, typed] of [
+      ['a token cut one character short', TOKEN.slice(0, 31)],
+      ['a fragment under 16 characters', 'f00dfeed99'],
+      ['four characters', 'c0de'],
+      ['a token with something stuck to it', `${TOKEN}zz`],
+      ['something that is not hex at all', 'Zq9-typed-by-hand'],
+    ]) {
+      it(`${name}, on a bare init`, async () => {
+        const res = await agent(['init', typed]);
+
+        expect(res.status).toBe(0);
+        // Not a token, so `init` is the init it always was, and nothing is sent.
+        expect(world.calls).toEqual([]);
+        const log = JSON.parse(fs.readFileSync(path.join(world.debugDir, fs.readdirSync(world.debugDir)[0]), 'utf8'));
+        expect(log.meta.argv).toEqual(['init', '[REDACTED]']);
+        expect(world.debugLog()).not.toContain(typed);
+      });
+    }
+
+    it('a piece of a token pasted after a flag', async () => {
+      world.mappedRepo();
+      const piece = TOKEN.slice(0, 12);
+      const res = await world.run(['init:oas', '--api', piece]);
+
+      expect(res.status).toBe(1);
+      expect(world.debugLog()).not.toContain(piece);
+      expect(res.stdout + res.stderr).not.toContain(piece);
+    });
+  });
+
   it('keeps the token in the user config dir, mode 0600, and never in the repo or the log', async () => {
     await agent(['init', TOKEN]);
 
@@ -60,7 +173,7 @@ describe('init <token> inside a coding agent', () => {
     expect(res.stdout).toContain(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
     expect(res.stdout).not.toContain('instructions for');
     expect(stored()).toEqual([]);
-    expect(world.calls).toHaveLength(1);
+    expect(world.calls.map((c) => c.route)).toEqual(['account', 'events']);
   });
 
   it('is exactly init when there is no token: the same playbook, and not one request', async () => {

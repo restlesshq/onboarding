@@ -88,6 +88,36 @@ describe('finalize (always-write, conditional upload)', () => {
   });
 });
 
+describe('secrets in argv', () => {
+  it('replaces a secret argument whole, however short, and shreds nothing else', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init', 'c0de', '--agent', 'codex'], secrets: ['c0de'] });
+    debug.log('note', { text: 'decoded the c0de path' });
+    const { meta, entries } = debug.snapshot();
+
+    expect(meta.argv).toEqual(['init', '[REDACTED]', '--agent', 'codex']);
+    // Too short to scrub everywhere: only the argument itself goes.
+    expect(entries.at(-1).text).toBe('decoded the c0de path');
+  });
+
+  it('still scrubs a long one everywhere it appears', async () => {
+    const debug = await freshDebug();
+    const token = '0123456789abcdef0123456789abcdef';
+    debug.init({ argv: ['node', 'api', 'init', token], secrets: [token] });
+    debug.log('note', { text: `saw ${token} in passing` });
+    const { meta, entries } = debug.snapshot();
+
+    expect(meta.argv).toEqual(['init', '[REDACTED]']);
+    expect(entries.at(-1).text).toBe('saw [REDACTED] in passing');
+  });
+
+  it('leaves argv alone when nothing in it is secret', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init', 'events', 'billing'] });
+    expect(debug.snapshot().meta.argv).toEqual(['init', 'events', 'billing']);
+  });
+});
+
 describe('findLatestLocalLog', () => {
   it('returns null when no logs exist', async () => {
     const debug = await freshDebug();
