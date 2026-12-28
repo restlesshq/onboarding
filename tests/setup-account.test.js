@@ -79,4 +79,39 @@ describe('setupAccount claim', () => {
     expect(text).toContain('Stopped waiting for the browser');
     expect(text).toContain('npx');
   });
+
+  it('ends an agent-only run on connecting the MCP server, not on deploying an SDK', async () => {
+    claim.result = { ok: true, email: 'me@acme.com', slug: 'acme-api' };
+    vi.stubGlobal('fetch', vi.fn());
+
+    const { last, text } = await run({ sessionToken: 'welcome-token', agentOnly: true });
+
+    expect(last.status).toBe('done');
+    expect(text).toContain('/api/acme-api/mcp');
+    expect(text).toContain('/api/acme-api/portal/access');
+    expect(text).toContain('no code changes');
+    expect(text).not.toContain('Installed and wired the Restless SDK');
+    expect(text).not.toContain('Commit your changes and deploy');
+  });
+
+  it('keeps the SDK next steps for a normal run', async () => {
+    claim.result = { ok: true, email: 'me@acme.com', slug: 'acme-api' };
+    vi.stubGlobal('fetch', vi.fn());
+
+    const { text } = await run({ sessionToken: 'welcome-token' });
+
+    expect(text).toContain('Installed and wired the Restless SDK');
+    expect(text).toContain('Commit your changes and deploy');
+    expect(text).not.toContain('/api/acme-api/mcp');
+  });
+
+  it('says no code changed when an agent-only run hands back a claim link', async () => {
+    claim.result = { ok: false, reason: 'no-session' };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+
+    const { text } = await run({ agentOnly: true });
+
+    expect(text).toContain('No code changes were made');
+    expect(text).not.toContain('SDK is installed');
+  });
 });

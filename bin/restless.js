@@ -501,6 +501,30 @@ function cloneDemoAndEnter() {
   return result.dir;
 }
 
+/**
+ * Asked once step 1 has mapped the API: install the SDK (all traffic), or log only the calls
+ * agents make through the project's hosted MCP server. `--agent-only` answers it up front;
+ * a run with no one to ask keeps today's SDK flow.
+ */
+async function chooseAgentOnly({ update }) {
+  if (process.argv.includes('--agent-only')) return true;
+  if (!isInteractive()) return false;
+  update({ message: [
+    `  ${bold('How should Restless see your API traffic?')}`,
+    '',
+    dim('  Agent traffic only needs no code changes: agents call your API through the MCP'),
+    dim('  server Restless hosts for it, and we log those calls. Add the SDK later for the rest.'),
+  ] });
+  const pick = await singleSelect(
+    [
+      { label: `All traffic ${dim('(recommended)')}`, hint: 'Install the Restless SDK in your server. Logs every request.' },
+      { label: 'Agent traffic only', hint: 'No code changes. Logs calls agents make through your Restless MCP server.' },
+    ],
+    { message: 'Which would you like?', defaultIndex: 0 },
+  );
+  return pick === 1;
+}
+
 function readVersion() {
   try {
     const pkgPath = path.join(PKG_DIR, 'package.json');
@@ -522,6 +546,7 @@ function printHelp() {
   console.log(`  ${bold('Commands')}`);
   const rows = [
     ['init', 'Set up Restless here: scan your code, install the SDK, wire it in'],
+    ['init --agent-only', 'Log agent traffic only, through your hosted MCP server: no SDK, no code changes'],
     ['init:cli', 'Add a feedback command to your own CLI, so its users can reach you'],
     [INIT_EVENTS, 'Set up MCP Events: declare event types and scaffold restlessEmit()'],
     ['context', 'Read this repo and teach the AI how your API is meant to be used'],
@@ -1173,104 +1198,147 @@ if (command === '--version' || command === '-v' || command === 'version') {
   });
   debug.log('setup-context', redactSetupContext(ctx));
 
-  // Step 2: Install SDK. Order of subs (matches what the user sees):
-  //   0. Install package
-  //   1. Generate API key (delegated to prepareAccount via callback so the
-  //      visible substep order matches the actual run order - install
-  //      happens first, then key gen, then the AI wires the middleware)
-  //   2. Configure SDK
-  // The source-file edit in Configure SDK still triggers a watcher restart
-  // that picks up the just-written .env from step 1.
-  await installSdk({
-    ctx,
-    update: plan.makeUpdater(1),
-    setSpinner,
-    prepareAccountStep: () => prepareAccount({ ctx, update: plan.makeUpdater(1), setSpinner }),
-  });
-  debug.log('setup-context-after-install', redactSetupContext(ctx));
+  // How Restless sees traffic. "Agent traffic only" logs the calls agents make through
+  // the project's hosted MCP server, so steps 2 and 3 (SDK install and test) are skipped.
+  const agentOnly = await chooseAgentOnly({ update: plan.makeUpdater(0) });
+  debug.log('capture-mode', { agentOnly });
 
-  // Tag the debug log with the metrics project id so staff can join
-  // back to the dashboard once the user claims this project (the same
-  // UUID becomes Project.metricsId at claim time).
-  const projectApi = loadSettings(rootDir).apis?.find((a) => a.projectId === ctx.projectId);
-  debug.log('project', {
-    id: ctx.projectId,
-    name: projectApi?.name || null,
-    domain: projectApi?.baseUrl || oasResult.domain || null,
-  });
+  if (agentOnly) {
+    // Registration normally happens inside step 2; the claim in step 4 needs it. The write key
+    // stays in memory for this run (it can renew the setup key) and is never written to disk.
+    const writeKey = generateWriteKey();
+    setSpinner({ phase: 'Registering project', detail: `POST ${SITE_URL}/api/projects/init` });
+    try {
+      const reg = await ensureProject({
+        rootDir,
+        apiRootDir: oasResult.apiRootDir,
+        apiKey: writeKey,
+        agent: setupAgent,
+      });
+      ctx.projectId = reg.projectId;
+      ctx.setupKey = reg.setupKey;
+    } catch (err) {
+      setSpinner('');
+      fatalError(`Couldn't register this project with ${SITE_URL}.`, [
+        err?.message || String(err),
+        `Endpoint: ${SITE_URL}/api/projects/init`,
+      ]);
+    }
+    setSpinner('');
+    plan.makeUpdater(1)({ status: 'skipped' });
+    plan.makeUpdater(2)({ status: 'skipped' });
 
-  // Still part of "Configure SDK" (sub 2), not a row of its own: semantic
-  // verification of owner.id is an AI pass over the block the configure step
-  // just wrote. It catches what the static heuristic in final-checks can't -
-  // a tenant id pulled from req.body in a codebase where the static check
-  // sees `req.user.tenantId` but the user object came from unsigned input
-  // upstream.
-  const verifyUpdate = plan.makeUpdater(1);
-  verifyUpdate({ activeSub: 2, sub: { 0: 'done', 1: 'done' } });
+    await setupAccount({
+      rootDir,
+      apiRootDir: oasResult.apiRootDir,
+      update: plan.makeUpdater(3),
+      setSpinner,
+      apiKey: writeKey,
+      projectId: ctx.projectId,
+      setupKey: ctx.setupKey,
+      sessionToken: welcomeSessionToken,
+      agentOnly: true,
+    });
+  } else {
+    // Step 2: Install SDK. Order of subs (matches what the user sees):
+    //   0. Install package
+    //   1. Generate API key (delegated to prepareAccount via callback so the
+    //      visible substep order matches the actual run order - install
+    //      happens first, then key gen, then the AI wires the middleware)
+    //   2. Configure SDK
+    // The source-file edit in Configure SDK still triggers a watcher restart
+    // that picks up the just-written .env from step 1.
+    await installSdk({
+      ctx,
+      update: plan.makeUpdater(1),
+      setSpinner,
+      prepareAccountStep: () => prepareAccount({ ctx, update: plan.makeUpdater(1), setSpinner }),
+    });
+    debug.log('setup-context-after-install', redactSetupContext(ctx));
 
-  // These were the install's last two AI calls, run back to back, and both
-  // only need the wired file - so the read-only one starts here and runs
-  // under the owner.id pass instead of after it. `finalChecks` uses its
-  // result only if the file is still byte-identical to what it reviewed,
-  // since `verifyOwnerId` may rewrite the `owner.id` line; otherwise it
-  // re-runs the review itself. See `startWiringReview`.
-  const pendingReview = startWiringReview({ ctx });
+    // Tag the debug log with the metrics project id so staff can join
+    // back to the dashboard once the user claims this project (the same
+    // UUID becomes Project.metricsId at claim time).
+    const projectApi = loadSettings(rootDir).apis?.find((a) => a.projectId === ctx.projectId);
+    debug.log('project', {
+      id: ctx.projectId,
+      name: projectApi?.name || null,
+      domain: projectApi?.baseUrl || oasResult.domain || null,
+    });
 
-  await verifyOwnerId({ ctx, update: (msg) => verifyUpdate({ ...msg, activeSub: 2 }), setSpinner });
+    // Still part of "Configure SDK" (sub 2), not a row of its own: semantic
+    // verification of owner.id is an AI pass over the block the configure step
+    // just wrote. It catches what the static heuristic in final-checks can't -
+    // a tenant id pulled from req.body in a codebase where the static check
+    // sees `req.user.tenantId` but the user object came from unsigned input
+    // upstream.
+    const verifyUpdate = plan.makeUpdater(1);
+    verifyUpdate({ activeSub: 2, sub: { 0: 'done', 1: 'done' } });
 
-  // Step 2 sub 3: Run final checks. Verifies the install is correct and
-  // surfaces issues for the user to opt into fixing - it never edits the
-  // SDK init line itself (that's the CLI's responsibility, not the AI's).
-  const checks = await finalChecks({
-    ctx,
-    update: plan.makeUpdater(1),
-    setSpinner,
-    subIndex: 3,
-    prevSubs: { 0: 'done', 1: 'done', 2: 'done' },
-    pendingReview,
-  });
-  // The user can press on past failing checks, and setup lets them, but
-  // they aren't fully set up, so the run ends with a bug-report offer.
-  // Owner identity is the exception: leaving it unset or unconfirmed is the
-  // user's call, and requests still flow, so it isn't a setup failure.
-  const failing = (checks?.rows || []).filter((r) => !r.ok && r.kind !== 'owner-id');
-  if (failing.length) {
-    const labels = failing.map((r) => r.label).filter(Boolean);
-    debug.markUnfinished(`setup checks still failing${labels.length ? ` (${labels.join(', ')})` : ''}`);
+    // These were the install's last two AI calls, run back to back, and both
+    // only need the wired file - so the read-only one starts here and runs
+    // under the owner.id pass instead of after it. `finalChecks` uses its
+    // result only if the file is still byte-identical to what it reviewed,
+    // since `verifyOwnerId` may rewrite the `owner.id` line; otherwise it
+    // re-runs the review itself. See `startWiringReview`.
+    const pendingReview = startWiringReview({ ctx });
+
+    await verifyOwnerId({ ctx, update: (msg) => verifyUpdate({ ...msg, activeSub: 2 }), setSpinner });
+
+    // Step 2 sub 3: Run final checks. Verifies the install is correct and
+    // surfaces issues for the user to opt into fixing - it never edits the
+    // SDK init line itself (that's the CLI's responsibility, not the AI's).
+    const checks = await finalChecks({
+      ctx,
+      update: plan.makeUpdater(1),
+      setSpinner,
+      subIndex: 3,
+      prevSubs: { 0: 'done', 1: 'done', 2: 'done' },
+      pendingReview,
+    });
+    // The user can press on past failing checks, and setup lets them, but
+    // they aren't fully set up, so the run ends with a bug-report offer.
+    // Owner identity is the exception: leaving it unset or unconfirmed is the
+    // user's call, and requests still flow, so it isn't a setup failure.
+    const failing = (checks?.rows || []).filter((r) => !r.ok && r.kind !== 'owner-id');
+    if (failing.length) {
+      const labels = failing.map((r) => r.label).filter(Boolean);
+      debug.markUnfinished(`setup checks still failing${labels.length ? ` (${labels.join(', ')})` : ''}`);
+    }
+    plan.makeUpdater(1)({ status: 'done', sub: { 0: 'done', 1: 'done', 2: 'done', 3: 'done' } });
+
+    // Step 3: Test your setup (auto-detect the server, confirm the SDK sees
+    // requests, and offer an AI fix loop when it doesn't).
+    const tested = await testSetup({
+      packageDir,
+      rootDir,
+      apiRootDir: oasResult.apiRootDir,
+      setSpinner,
+      update: plan.makeUpdater(2),
+      domain: oasResult.domain,
+      projectId: ctx.projectId,
+      setupKey: ctx.setupKey,
+      ctx,
+    });
+    // A failed or skipped test still moves on to the account step, which can
+    // end on a celebration, so this is the record that the SDK never proved
+    // it works.
+    if (!tested?.success) debug.markUnfinished(TEST_UNFINISHED[tested?.diagnostic] || TEST_UNFINISHED.default);
+    // The test step may have renewed the setup key mid-run; the claim must use the live one.
+    if (tested?.setupKey) ctx.setupKey = tested.setupKey;
+
+    // Step 4: Set up account (log in + upload OAS specs).
+    await setupAccount({
+      rootDir,
+      apiRootDir: oasResult.apiRootDir,
+      update: plan.makeUpdater(3),
+      setSpinner,
+      apiKey: ctx.apiKey,
+      projectId: ctx.projectId,
+      setupKey: ctx.setupKey,
+      sessionToken: welcomeSessionToken,
+    });
   }
-  plan.makeUpdater(1)({ status: 'done', sub: { 0: 'done', 1: 'done', 2: 'done', 3: 'done' } });
-
-  // Step 3: Test your setup (auto-detect the server, confirm the SDK sees
-  // requests, and offer an AI fix loop when it doesn't).
-  const tested = await testSetup({
-    packageDir,
-    rootDir,
-    apiRootDir: oasResult.apiRootDir,
-    setSpinner,
-    update: plan.makeUpdater(2),
-    domain: oasResult.domain,
-    projectId: ctx.projectId,
-    setupKey: ctx.setupKey,
-    ctx,
-  });
-  // A failed or skipped test still moves on to the account step, which can
-  // end on a celebration, so this is the record that the SDK never proved
-  // it works.
-  if (!tested?.success) debug.markUnfinished(TEST_UNFINISHED[tested?.diagnostic] || TEST_UNFINISHED.default);
-  // The test step may have renewed the setup key mid-run; the claim must use the live one.
-  if (tested?.setupKey) ctx.setupKey = tested.setupKey;
-
-  // Step 4: Set up account (log in + upload OAS specs).
-  await setupAccount({
-    rootDir,
-    apiRootDir: oasResult.apiRootDir,
-    update: plan.makeUpdater(3),
-    setSpinner,
-    apiKey: ctx.apiKey,
-    projectId: ctx.projectId,
-    setupKey: ctx.setupKey,
-    sessionToken: welcomeSessionToken,
-  });
 
   setupInProgress = false;
 
