@@ -1,0 +1,814 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { CLI, createWorld, plain, TOKEN } from './helpers/onboarding-stub.js';
+import { MCP_NAME, MCP_URL, planFor, mcpPlaybookStep } from '../lib/mcp.js';
+
+// Every case starts the real CLI at least once.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const CLAUDE_ADD = ['mcp', 'add', '--transport', 'http', '--scope', 'user', MCP_NAME, MCP_URL];
+const CLAUDE_ADD_LINE = `claude mcp add --transport http --scope user ${MCP_NAME} ${MCP_URL}`;
+const CODEX_ADD = ['mcp', 'add', MCP_NAME, '--url', MCP_URL];
+const CODEX_ADD_LINE = `codex mcp add ${MCP_NAME} --url ${MCP_URL}`;
+
+// A `claude` that behaves like the real one where it matters here (checked
+// against Claude Code 2.1.358 with a throwaway HOME): `mcp add` writes
+// `.claude.json`, refuses a name its scope already has, and exits 1 saying so.
+// Every call is kept for the test.
+const FAKE_CLAUDE = String.raw`
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(__dirname, 'claude-calls.jsonl'), JSON.stringify(args) + '\n');
+const plan = JSON.parse(fs.readFileSync(path.join(__dirname, 'claude-plan.json'), 'utf8'));
+const file = path.join(process.env.CLAUDE_CONFIG_DIR || process.env.HOME, '.claude.json');
+const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
+if (args[0] === 'mcp' && args[1] === 'add') {
+  if (plan.addFails) { console.error(plan.addFails); process.exit(1); }
+  const scope = args[args.indexOf('--scope') + 1];
+  const [name, url] = args.slice(-2);
+  const target = scope === 'project' ? path.join(process.cwd(), '.mcp.json') : file;
+  const config = read(target);
+  let servers;
+  if (scope === 'local') {
+    config.projects = config.projects || {};
+    config.projects[process.cwd()] = config.projects[process.cwd()] || {};
+    servers = config.projects[process.cwd()].mcpServers = config.projects[process.cwd()].mcpServers || {};
+  } else servers = config.mcpServers = config.mcpServers || {};
+  if (servers[name]) { console.error('MCP server ' + name + ' already exists in ' + scope + ' config'); process.exit(1); }
+  servers[name] = { type: 'http', url };
+  fs.writeFileSync(target, JSON.stringify(config, null, 2));
+  console.log('Added HTTP MCP server ' + name + ' with URL: ' + url + ' to ' + scope + ' config');
+} else if (args[0] === 'mcp' && args[1] === 'login') {
+  if (args.includes('--help')) process.exit(plan.noLogin ? 1 : 0);
+  console.log('Opening your browser to sign in.');
+  process.exit(plan.loginFails ? 1 : 0);
+}
+`;
+
+// A `codex` likewise (checked against codex-cli 0.163.0): `mcp add` REPLACES
+// an entry of the same name and exits 0, `mcp get` exits 1 for a name it
+// doesn't have, and adding an OAuth server signs in as part of the add.
+const FAKE_CODEX = String.raw`
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(__dirname, 'codex-calls.jsonl'), JSON.stringify(args) + '\n');
+const plan = JSON.parse(fs.readFileSync(path.join(__dirname, 'codex-mcp-plan.json'), 'utf8'));
+const dir = process.env.CODEX_HOME || path.join(process.env.HOME, '.codex');
+const file = path.join(dir, 'config.toml');
+const text = () => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+const table = (name) => new RegExp('\\[mcp_servers\\.' + name + '\\]\\nurl = "([^"]*)"\\n?');
+if (args[0] === 'mcp' && args[1] === 'get') {
+  const m = plan.has ? [null, plan.has] : table(args[2]).exec(text());
+  if (!m) { console.error("Error: No MCP server named '" + args[2] + "' found."); process.exit(1); }
+  console.log(args[2] + '\n  transport: streamable_http\n  url: ' + m[1]);
+} else if (args[0] === 'mcp' && args[1] === 'add') {
+  if (plan.addFails) { console.error(plan.addFails); process.exit(1); }
+  const name = args[2];
+  const url = args[args.indexOf('--url') + 1];
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, text().replace(table(name), '') + '[mcp_servers.' + name + ']\nurl = "' + url + '"\n');
+  console.log("Added global MCP server '" + name + "'.");
+  if (plan.oauth) {
+    console.log('Detected OAuth support. Starting OAuth flow…');
+    if (plan.oauth === 'fails') { console.error('Error: timed out waiting for OAuth callback'); process.exit(1); }
+    console.log('Successfully logged in.');
+  } else console.log('MCP server may or may not require login. Run codex mcp login ' + name + ' to login.');
+} else if (args[0] === 'mcp' && args[1] === 'login') {
+  if (args.includes('--help')) process.exit(plan.noLogin ? 1 : 0);
+  console.log('Opening your browser to sign in.');
+}
+`;
+
+describe('the Restless MCP server', () => {
+  let world;
+  beforeEach(async () => { world = await createWorld(); });
+  afterEach(async () => { await world.close(); });
+
+  const install = (name, source, planFile, plan = {}) => {
+    fs.writeFileSync(path.join(world.bin, planFile), JSON.stringify(plan));
+    fs.writeFileSync(path.join(world.bin, name), `#!${process.execPath}\n${source}`);
+    fs.chmodSync(path.join(world.bin, name), 0o755);
+  };
+  const installClaude = (plan) => install('claude', FAKE_CLAUDE, 'claude-plan.json', plan);
+  const installCodex = (plan) => install('codex', FAKE_CODEX, 'codex-mcp-plan.json', plan);
+  const calls = (name) => {
+    const file = path.join(world.bin, `${name}-calls.jsonl`);
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  };
+  /** The calls that would change something: everything but a `--help` probe or a `get`. */
+  const writes = (name) => calls(name).filter((c) => !c.includes('--help') && c[1] !== 'get');
+  const claudeJson = () => JSON.parse(fs.readFileSync(path.join(world.home, '.claude.json'), 'utf8'));
+  const writeClaudeJson = (value) => fs.writeFileSync(path.join(world.home, '.claude.json'), JSON.stringify(value));
+  const codexToml = () => fs.readFileSync(path.join(world.home, '.codex', 'config.toml'), 'utf8');
+  const writeCodexToml = (text) => {
+    fs.mkdirSync(path.join(world.home, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(world.home, '.codex', 'config.toml'), text);
+  };
+  const userConfig = () => {
+    try { return JSON.parse(fs.readFileSync(path.join(world.home, '.restless', 'config.json'), 'utf8')); } catch { return {}; }
+  };
+
+  const baseEnv = () => ({
+    PATH: `${world.bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
+    HOME: world.home,
+    RESTLESS_CONFIG_DIR: path.join(world.home, '.restless'),
+    RESTLESS_DEBUG_DIR: world.debugDir,
+    RESTLESS_SITE_URL: world.siteUrl,
+    RESTLESS_SKIP_UPDATE_CHECK: '1',
+    DO_NOT_TRACK: '1',
+    CI: '',
+  });
+
+  /**
+   * Start `node <argv>` as a person at a terminal would meet it: prompts are
+   * live (RESTLESS_INTERACTIVE), and each `[y/N]` it prints gets the next
+   * answer. An unexpected question gets Enter, which has to mean No.
+   */
+  const terminal = (argv, { answers = [], env = {} } = {}) => new Promise((resolve) => {
+    const child = spawn(process.execPath, argv, { cwd: world.repo, env: { ...baseEnv(), RESTLESS_INTERACTIVE: '1', ...env } });
+    const queue = [...answers];
+    let stdout = '';
+    let stderr = '';
+    let asked = 0;
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      const seen = (plain(stdout).match(/\[y\/N\]/g) || []).length;
+      for (; asked < seen; asked++) child.stdin.write(queue.shift() ?? '\r');
+    });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (status) => resolve({
+      status, stdout: plain(stdout), stderr: plain(stderr), asked, lines: plain(stdout).split('\n').filter((l) => l.trim()),
+    }));
+  });
+  const atTerminal = (args, options) => terminal([CLI, ...args], options);
+  /** Nobody to ask: an agent's shell, CI, a pipe. */
+  const unattended = (args, env = {}) => world.run(args, { env: { RESTLESS_AGENT: '', ...env } });
+
+  // ── npx restless mcp ────────────────────────────────────────────────────
+  describe('npx restless mcp', () => {
+    describe('at a terminal', () => {
+      it('says the command and the file before it asks, and a yes runs exactly that', async () => {
+        installClaude();
+        const res = await atTerminal(['mcp'], { answers: ['y', 'n'] });
+
+        expect(res.status).toBe(0);
+        const question = res.stdout.indexOf('Add it? [y/N]');
+        // What it can reach, as one sentence whatever the line breaks.
+        expect(res.stdout.slice(0, question).replace(/\s+/g, ' ')).toContain(
+          "Signed out, it can only search Restless's own API docs. Signed in (a separate step, in your browser), it can read your projects and their request logs, and call the Restless API as you, including calls that change your projects.",
+        );
+        for (const said of [
+          'Add the Restless MCP server to Claude Code?',
+          "It lets your agent read your API's docs and request logs in Restless.",
+          `Runs:     ${CLAUDE_ADD_LINE}`,
+          'Changes:  ~/.claude.json',
+          '(your Claude Code settings, for every project on this machine)',
+          'Nothing in this repo changes.',
+          `Undo:     claude mcp remove ${MCP_NAME}`,
+        ]) {
+          expect(res.stdout).toContain(said);
+          expect(res.stdout.indexOf(said)).toBeLessThan(question);
+        }
+
+        expect(writes('claude')).toEqual([CLAUDE_ADD]);
+        expect(claudeJson().mcpServers).toEqual({ [MCP_NAME]: { type: 'http', url: MCP_URL } });
+        expect(res.stdout).toContain('✓ Added to Claude Code.');
+        expect(res.stdout).toContain('Restart Claude Code, or start a new session, to see it.');
+        expect(res.stdout).toContain(`To remove it: claude mcp remove ${MCP_NAME}`);
+        // Nothing in the repo, and never the shared `.mcp.json`.
+        expect(fs.existsSync(path.join(world.repo, '.mcp.json'))).toBe(false);
+      });
+
+      it('takes Enter as No: nothing runs and nothing is written', async () => {
+        installClaude();
+        const res = await atTerminal(['mcp'], { answers: ['\r'] });
+
+        expect(res.status).toBe(0);
+        expect(res.asked).toBe(1);
+        expect(calls('claude')).toEqual([]);
+        expect(fs.existsSync(path.join(world.home, '.claude.json'))).toBe(false);
+        expect(res.stdout).toContain('Not added. Nothing was changed.');
+        expect(res.stdout).not.toMatch(/recommended/i);
+      });
+
+      it('offers sign-in as its own question, and only a yes opens the browser', async () => {
+        installClaude();
+        const no = await atTerminal(['mcp'], { answers: ['y', '\r'] });
+        expect(no.asked).toBe(2);
+        expect(no.stdout).toContain('Sign in now? It opens your browser.');
+        expect(no.stdout).toContain(`Runs:  claude mcp login ${MCP_NAME}`);
+        expect(writes('claude')).toEqual([CLAUDE_ADD]);
+
+        fs.rmSync(path.join(world.home, '.claude.json'));
+        const yes = await atTerminal(['mcp', '--yes'], { answers: ['y'] });
+        // `--yes` answered the add. Signing in is still asked.
+        expect(yes.asked).toBe(1);
+        expect(writes('claude').slice(1)).toEqual([CLAUDE_ADD, ['mcp', 'login', MCP_NAME]]);
+        expect(yes.stdout).toContain('✓ Signed in to Restless.');
+      });
+
+      it('prints how to sign in when this Claude Code has no `mcp login`', async () => {
+        installClaude({ noLogin: true });
+        const res = await atTerminal(['mcp'], { answers: ['y'] });
+        expect(res.asked).toBe(1);
+        expect(res.stdout).toContain(`To sign in: start Claude Code, run /mcp, and choose ${MCP_NAME}.`);
+        expect(writes('claude')).toEqual([CLAUDE_ADD]);
+      });
+
+      it('asks about each agent it finds, one at a time', async () => {
+        installClaude();
+        installCodex({ oauth: true });
+        const res = await atTerminal(['mcp'], { answers: ['n', 'y'] });
+        expect(res.status).toBe(0);
+        expect(writes('claude')).toEqual([]);
+        expect(writes('codex')).toEqual([CODEX_ADD]);
+      });
+    });
+
+    describe('when it is already there', () => {
+      it('finds it by URL under another name, says so, and does nothing', async () => {
+        installClaude();
+        writeClaudeJson({ mcpServers: { 'restless-docs': { type: 'http', url: `${MCP_URL}/` } } });
+        const res = await atTerminal(['mcp']);
+
+        expect(res.status).toBe(0);
+        expect(res.asked).toBe(0);
+        expect(res.stdout).toContain('Claude Code already has the Restless MCP server (as restless-docs, in ~/.claude.json). Nothing changed.');
+        expect(calls('claude')).toEqual([]);
+      });
+
+      it('finds one added for this project only, or shared in the repo', async () => {
+        installClaude();
+        writeClaudeJson({ projects: { [world.repo]: { mcpServers: { api: { type: 'http', url: MCP_URL } } } } });
+        expect((await unattended(['mcp', '--agent', 'claude', '--yes'])).stdout).toContain('(as api, in ~/.claude.json)');
+
+        fs.rmSync(path.join(world.home, '.claude.json'));
+        world.writeRepo('.mcp.json', { mcpServers: { shared: { command: 'npx', args: ['-y', 'mcp-remote', MCP_URL] } } });
+        expect((await unattended(['mcp', '--agent', 'claude', '--yes'])).stdout).toContain('(as shared, in .mcp.json)');
+        expect(calls('claude')).toEqual([]);
+      });
+
+      it('never replaces an entry of our name that points somewhere else', async () => {
+        installClaude();
+        writeClaudeJson({ mcpServers: { [MCP_NAME]: { type: 'http', url: 'https://example.com/mcp' } } });
+        const res = await unattended(['mcp', '--agent', 'claude', '--yes']);
+
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain(`Claude Code already has a server named ${MCP_NAME}, and it points somewhere else.`);
+        expect(calls('claude')).toEqual([]);
+        expect(claudeJson().mcpServers[MCP_NAME].url).toBe('https://example.com/mcp');
+        expect(res.stdout).not.toContain('submit-debug');
+      });
+    });
+
+    describe('with nobody to ask', () => {
+      it('changes nothing without --yes, and says what would', async () => {
+        installClaude();
+        const res = await unattended(['mcp'], { CLAUDECODE: '1' });
+
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain(`Runs:     ${CLAUDE_ADD_LINE}`);
+        expect(res.stdout).toContain('Nothing was changed: adding it needs a yes. To add it:');
+        expect(res.stdout).toContain('npx restless mcp --agent claude --yes');
+        expect(res.stdout).not.toContain('[y/N]');
+        expect(calls('claude')).toEqual([]);
+        expect(res.stdout).not.toContain('submit-debug');
+      });
+
+      it('lists the same as one JSON document with --json', async () => {
+        installClaude();
+        const res = await unattended(['mcp', '--json'], { CLAUDECODE: '1' });
+
+        expect(res.status).toBe(1);
+        expect(JSON.parse(res.stdout)).toEqual({
+          ok: false,
+          name: MCP_NAME,
+          url: MCP_URL,
+          error: 'confirmation_required',
+          confirm: ['npx restless mcp --agent claude --yes'],
+          agents: [{
+            agent: 'claude', status: 'needs-confirmation', command: CLAUDE_ADD_LINE,
+            file: '~/.claude.json', scope: 'user', changesRepo: false,
+            signIn: `claude mcp login ${MCP_NAME}`, remove: `claude mcp remove ${MCP_NAME}`,
+          }],
+        });
+        expect(calls('claude')).toEqual([]);
+      });
+
+      it('adds with --yes, and leaves signing in to the person', async () => {
+        installClaude();
+        const res = await unattended(['mcp', '--agent', 'claude', '--yes'], { CLAUDECODE: '1' });
+
+        expect(res.status).toBe(0);
+        expect(writes('claude')).toEqual([CLAUDE_ADD]);
+        expect(res.stdout).toContain('✓ Added to Claude Code.');
+        expect(res.stdout).toContain(`It is signed out. To sign in (this opens your browser): claude mcp login ${MCP_NAME}`);
+        expect(res.stdout).toContain(`To remove it: claude mcp remove ${MCP_NAME}`);
+        expect(res.stdout).not.toContain('[y/N]');
+      });
+
+      it('reports an add as JSON, with the progress on stderr', async () => {
+        installClaude();
+        const res = await unattended(['mcp', '--agent', 'claude', '--yes', '--json']);
+
+        expect(res.status).toBe(0);
+        expect(JSON.parse(res.stdout)).toEqual({
+          ok: true,
+          name: MCP_NAME,
+          url: MCP_URL,
+          agents: [{
+            agent: 'claude', status: 'added', command: CLAUDE_ADD_LINE,
+            file: '~/.claude.json', scope: 'user', changesRepo: false,
+            signedIn: false, signIn: `claude mcp login ${MCP_NAME}`, restart: true, remove: `claude mcp remove ${MCP_NAME}`,
+          }],
+        });
+        expect(res.stderr).toContain('✓ Added to Claude Code.');
+      });
+
+      it('wants --agent with --yes when there is more than one to choose from', async () => {
+        installClaude();
+        installCodex();
+        const res = await unattended(['mcp', '--yes']);
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain('--yes needs --agent here, to say whose settings to change: --agent claude or --agent codex.');
+        expect(calls('claude')).toEqual([]);
+        expect(calls('codex')).toEqual([]);
+      });
+
+      it('exits 1, without a bug-report offer, when the agent itself refuses the add', async () => {
+        installClaude({ addFails: 'Error: could not write the config file' });
+        const res = await unattended(['mcp', '--agent', 'claude', '--yes']);
+
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain("✗ Couldn't add it to Claude Code: Error: could not write the config file");
+        expect(res.stdout).toContain(`To try it yourself: ${CLAUDE_ADD_LINE}`);
+        expect(res.stdout).not.toContain('submit-debug');
+      });
+    });
+
+    describe('flags', () => {
+      it('uses the scope it is given, and only writes into the repo when told to', async () => {
+        installClaude();
+        const local = await unattended(['mcp', '--agent', 'claude', '--scope', 'local', '--yes']);
+        expect(local.stdout).toContain('(your Claude Code settings, for this project only)');
+        expect(writes('claude')[0]).toEqual(['mcp', 'add', '--transport', 'http', '--scope', 'local', MCP_NAME, MCP_URL]);
+        expect(fs.existsSync(path.join(world.repo, '.mcp.json'))).toBe(false);
+
+        fs.rmSync(path.join(world.home, '.claude.json'));
+        const shared = await unattended(['mcp', '--agent=claude', '--scope=project', '--yes']);
+        expect(shared.stdout).toContain('Changes:  .mcp.json');
+        expect(shared.stdout).toContain('This file is in your repo: it gets committed, and shared.');
+        expect(fs.existsSync(path.join(world.repo, '.mcp.json'))).toBe(true);
+      });
+
+      it('refuses an agent or a scope it does not know, and an agent that is not installed', async () => {
+        installClaude();
+        expect((await unattended(['mcp', '--agent', 'vim'])).stdout).toContain('--agent takes one of: claude, codex, cursor.');
+        expect((await unattended(['mcp', '--scope', 'global'])).stdout).toContain('--scope takes one of: user, local, project.');
+        const missing = await unattended(['mcp', '--agent', 'codex', '--yes']);
+        expect(missing.status).toBe(1);
+        expect(missing.stdout).toContain("Codex isn't installed here (no `codex` on your PATH). Nothing changed.");
+        expect(calls('claude')).toEqual([]);
+      });
+
+      it('says so when there is no agent here at all', async () => {
+        const res = await unattended(['mcp']);
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain('No coding agent found here (looked for Claude Code, Codex and Cursor).');
+        expect(res.stdout).toContain(MCP_URL);
+        expect(res.stdout).not.toContain('submit-debug');
+      });
+
+      it('prints its flags with --help, and is in the main help', async () => {
+        const res = await unattended(['mcp', '--help']);
+        expect(res.status).toBe(0);
+        for (const name of ['--agent <name>', '--yes', '--scope <scope>', '--json']) expect(res.stdout).toContain(name);
+        expect((await unattended(['help'])).stdout).toMatch(/mcp\s+Add the Restless MCP server to your coding agent\. Asks first/);
+      });
+    });
+
+    describe('Codex', () => {
+      it('says the browser opens as part of the add, asks Codex what it has first, then adds', async () => {
+        installCodex({ oauth: true });
+        const res = await atTerminal(['mcp'], { answers: ['y'] });
+
+        expect(res.status).toBe(0);
+        const question = res.stdout.indexOf('Add it? [y/N]');
+        for (const said of [
+          `Runs:     ${CODEX_ADD_LINE}`,
+          'Changes:  ~/.codex/config.toml',
+          'Then:     Codex opens your browser to sign in to Restless. That is part',
+          'Signed in (Codex opens your browser for this as it adds the server)',
+          `Undo:     codex mcp remove ${MCP_NAME}`,
+        ]) {
+          expect(res.stdout).toContain(said);
+          expect(res.stdout.indexOf(said)).toBeLessThan(question);
+        }
+        expect(calls('codex')).toEqual([['mcp', 'get', MCP_NAME], CODEX_ADD]);
+        expect(codexToml()).toContain(`[mcp_servers.${MCP_NAME}]\nurl = "${MCP_URL}"`);
+        expect(res.stdout).toContain('✓ Signed in to Restless.');
+        // Signed in by the add, so there is no second question.
+        expect(res.asked).toBe(1);
+      });
+
+      it('never lets `codex mcp add` replace an entry of the same name', async () => {
+        installCodex();
+        writeCodexToml(`[mcp_servers.${MCP_NAME}]\nurl = "https://example.com/mcp"\n`);
+        const res = await unattended(['mcp', '--agent', 'codex', '--yes']);
+
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain(`Codex already has a server named ${MCP_NAME}, and it points somewhere else.`);
+        expect(writes('codex')).toEqual([]);
+        expect(codexToml()).toContain('https://example.com/mcp');
+      });
+
+      it('trusts Codex over its own reading of the config file', async () => {
+        // Nothing in config.toml for this CLI to find, but Codex says it has the name.
+        installCodex({ has: 'https://example.com/other' });
+        const taken = await unattended(['mcp', '--agent', 'codex', '--yes']);
+        expect(taken.status).toBe(1);
+        expect(taken.stdout).toContain(`Codex already has a server named ${MCP_NAME}, and it points somewhere else.`);
+        expect(calls('codex')).toEqual([['mcp', 'get', MCP_NAME]]);
+
+        installCodex({ has: MCP_URL });
+        const there = await unattended(['mcp', '--agent', 'codex', '--yes']);
+        expect(there.status).toBe(0);
+        expect(there.stdout).toContain('Codex already has the Restless MCP server');
+        expect(writes('codex')).toEqual([]);
+      });
+
+      it('finds the URL under any name in config.toml', async () => {
+        installCodex();
+        writeCodexToml(`model = "x"\n\n[mcp_servers."restless docs"]\nurl = '${MCP_URL}'\n\n[mcp_servers.other]\ncommand = "npx"\n`);
+        const res = await unattended(['mcp', '--agent', 'codex', '--yes']);
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain('Codex already has the Restless MCP server (as restless docs, in ~/.codex/config.toml). Nothing changed.');
+        expect(calls('codex')).toEqual([]);
+      });
+
+      it('counts it added when the sign-in fails after the entry was written', async () => {
+        installCodex({ oauth: 'fails' });
+        const res = await unattended(['mcp', '--agent', 'codex', '--yes']);
+
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain('✓ Added to Codex.');
+        expect(res.stdout).toContain(`It is signed out. To sign in (this opens your browser): codex mcp login ${MCP_NAME}`);
+        expect(codexToml()).toContain(MCP_URL);
+      });
+    });
+
+    describe('Cursor', () => {
+      it('prints the link and the entry, and edits nothing', async () => {
+        fs.mkdirSync(path.join(world.home, '.cursor'));
+        const res = await unattended(['mcp', '--agent', 'cursor', '--yes']);
+
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain('Cursor: it has no command for this, so nothing was changed.');
+        const link = /cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=restless-admin&config=(\S+)/.exec(res.stdout);
+        expect(JSON.parse(Buffer.from(decodeURIComponent(link[1]), 'base64').toString())).toEqual({ url: MCP_URL, type: 'http' });
+        expect(res.stdout).toContain('Or put this in ~/.cursor/mcp.json');
+        expect(res.stdout).toContain(`"url": "${MCP_URL}"`);
+        expect(fs.readdirSync(path.join(world.home, '.cursor'))).toEqual([]);
+      });
+
+      it('is found by its folder, and says when the server is already in mcp.json', async () => {
+        fs.mkdirSync(path.join(world.home, '.cursor'));
+        fs.writeFileSync(path.join(world.home, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { restless: { url: MCP_URL } } }));
+        const res = await unattended(['mcp']);
+        expect(res.status).toBe(0);
+        expect(res.stdout).toContain('Cursor already has the Restless MCP server (as restless, in ~/.cursor/mcp.json). Nothing changed.');
+      });
+    });
+  });
+
+  // ── The question at the end of a guided init ────────────────────────────
+  // `offerMcp` is what `init` calls once setup is done. It is run here on its
+  // own, in a process of its own, with the real prompt on a real stdin.
+  describe('at the end of init', () => {
+    // The explicit exit is for this harness only: the test holds stdin open as
+    // a pipe, which keeps Node alive once a prompt has read from it. On a real
+    // terminal the process ends by itself (checked by hand through a pty).
+    const OFFER = `import { offerMcp } from ${JSON.stringify(path.join(ROOT, 'steps', 'mcp.js'))};
+      console.log('OUTCOME ' + await offerMcp({ agent: process.env.OFFER_TO }));
+      process.exit(0);`;
+    const offer = (agent, { env = {}, ...options } = {}) => terminal(['--input-type=module', '-e', OFFER], { ...options, env: { OFFER_TO: agent, ...env } });
+
+    it('asks one question, default No, and a yes runs the command it named', async () => {
+      installClaude();
+      const res = await offer('claude', { answers: ['y', 'n'] });
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('Add the Restless MCP server to Claude Code?');
+      expect(res.stdout).toContain(`Runs:     ${CLAUDE_ADD_LINE}`);
+      expect(res.stdout).toContain('Changes:  ~/.claude.json');
+      expect(res.stdout).toContain('Add it? [y/N]');
+      expect(writes('claude')).toEqual([CLAUDE_ADD]);
+      expect(res.stdout).toContain('OUTCOME added');
+      // A yes is not something to remember: the entry itself is the record.
+      expect(userConfig().mcp).toBeUndefined();
+    });
+
+    it('does nothing on a No, remembers it, and never asks this machine again', async () => {
+      installClaude();
+      installCodex();
+      const first = await offer('claude', { answers: ['\r'] });
+      expect(first.asked).toBe(1);
+      expect(first.stdout).toContain("Not added, and we won't ask again. If you want it later: npx restless mcp");
+      expect(first.stdout).toContain('OUTCOME declined');
+      expect(calls('claude')).toEqual([]);
+      expect(userConfig().mcp).toEqual({ declined: true });
+
+      // The next run, and a run set up with the other agent: not a word.
+      for (const agent of ['claude', 'codex']) {
+        const again = await offer(agent);
+        expect(again.asked).toBe(0);
+        expect(again.stdout.trim()).toBe('OUTCOME skipped');
+      }
+      expect(calls('claude')).toEqual([]);
+      expect(calls('codex')).toEqual([]);
+      // The command itself still works for someone who changes their mind.
+      expect((await atTerminal(['mcp', '--agent', 'claude'], { answers: ['y', 'n'] })).stdout).toContain('✓ Added to Claude Code.');
+    });
+
+    it('keeps the telemetry choice when it remembers a No', async () => {
+      installClaude();
+      fs.mkdirSync(path.join(world.home, '.restless'), { recursive: true });
+      fs.writeFileSync(path.join(world.home, '.restless', 'config.json'), JSON.stringify({ version: 1, telemetry: { enabled: false } }));
+      await offer('claude', { answers: ['n'] });
+      expect(userConfig()).toMatchObject({ telemetry: { enabled: false }, mcp: { declined: true } });
+    });
+
+    it('says nothing when the server is already there, under any name', async () => {
+      installClaude();
+      writeClaudeJson({ mcpServers: { 'restless-docs': { type: 'http', url: MCP_URL } } });
+      const res = await offer('claude');
+      expect(res.stdout.trim()).toBe('OUTCOME skipped');
+      expect(calls('claude')).toEqual([]);
+    });
+
+    it('says nothing when that agent is not installed, or its name is taken', async () => {
+      expect((await offer('claude')).stdout.trim()).toBe('OUTCOME skipped');
+      installClaude();
+      writeClaudeJson({ mcpServers: { [MCP_NAME]: { type: 'http', url: 'https://example.com/mcp' } } });
+      expect((await offer('claude')).stdout.trim()).toBe('OUTCOME skipped');
+      expect(calls('claude')).toEqual([]);
+    });
+
+    for (const [name, env] of [
+      ['under a coding agent', { RESTLESS_INTERACTIVE: '', CLAUDECODE: '1' }],
+      ['in CI', { RESTLESS_INTERACTIVE: '', CI: 'true' }],
+      ['with no terminal', { RESTLESS_INTERACTIVE: '' }],
+      ['when told to be non-interactive', { RESTLESS_INTERACTIVE: '', RESTLESS_NONINTERACTIVE: '1' }],
+    ]) {
+      it(`says nothing and runs nothing ${name}`, async () => {
+        installClaude();
+        const res = await offer('claude', { env });
+        expect(res.stdout.trim()).toBe('OUTCOME skipped');
+        expect(calls('claude')).toEqual([]);
+        expect(userConfig().mcp).toBeUndefined();
+      });
+    }
+
+    it('reports a failed add and carries on: setup does not fail with it', async () => {
+      installClaude({ addFails: 'Error: could not write the config file' });
+      const res = await offer('claude', { answers: ['y'] });
+
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain("✗ Couldn't add it to Claude Code: Error: could not write the config file");
+      expect(res.stdout).toContain(`To try it yourself: ${CLAUDE_ADD_LINE}`);
+      expect(res.stdout).toContain('OUTCOME failed');
+    });
+
+    it('is asked after setup, before the done lines, and init has no flag that answers it', () => {
+      const bin = fs.readFileSync(CLI, 'utf8');
+      const asked = bin.indexOf('await offerMcp({ agent: setupAgent })');
+      expect(asked).toBeGreaterThan(bin.indexOf('const account = await setupAccount('));
+      expect(asked).toBeLessThan(bin.indexOf('printDone(account.slug)'));
+      // The dashboard's copied command can never carry a yes.
+      for (const file of ['bin/restless.js', 'steps/init-token.js', 'steps/init-oas.js', 'lib/onboarding-session.js']) {
+        expect(fs.readFileSync(path.join(ROOT, file), 'utf8')).not.toContain('--mcp');
+      }
+    });
+  });
+
+  // ── Under a coding agent ────────────────────────────────────────────────
+  describe('init inside a coding agent', () => {
+    beforeEach(() => {
+      world.writeRepo('package.json', { name: 'pets', dependencies: { express: '^4' } });
+      world.writeRepo('server.js', "const app = require('express')();\napp.get('/pets', (req, res) => res.json([]));\napp.listen(3000);\n");
+    });
+    const agent = (args, env = {}) => world.run(args, { env: { RESTLESS_NONINTERACTIVE: '', RESTLESS_AGENT: '', ...env } });
+
+    it('never runs it: the playbook has an optional last step for the agent to ask about', async () => {
+      installClaude();
+      const res = await agent(['init'], { CLAUDECODE: '1' });
+
+      expect(res.status).toBe(0);
+      const step = res.stdout.slice(res.stdout.indexOf('## Optional, after everything else - the Restless MCP server'), res.stdout.indexOf('## Rules'));
+      expect(res.stdout.indexOf('## Step 4')).toBeLessThan(res.stdout.indexOf('## Optional, after everything else'));
+      for (const said of [
+        'unless the user says yes',
+        'Ask the user whether they want the Restless MCP server added to Claude Code.',
+        `- It runs \`${CLAUDE_ADD_LINE}\`.`,
+        '- That changes `~/.claude.json` (your Claude Code settings, for every project on this machine).',
+        'Nothing in this repo changes.',
+        `- Signing in is a separate step in their browser (\`claude mcp login ${MCP_NAME}\`)`,
+        `- \`claude mcp remove ${MCP_NAME}\` removes it again.`,
+        'Only if they say yes:\n\n```\nnpx restless mcp --agent claude --yes\n```',
+        "If the\nuser says no, or doesn't answer, do nothing and don't bring it up again.",
+      ]) expect(step).toContain(said);
+      expect(calls('claude')).toEqual([]);
+      expect(fs.existsSync(path.join(world.home, '.claude.json'))).toBe(false);
+    });
+
+    it('tells Codex that its add opens the browser', async () => {
+      installCodex();
+      const res = await agent(['init'], { RESTLESS_AGENT: 'codex' });
+      expect(res.stdout).toContain(`- It runs \`${CODEX_ADD_LINE}\`.`);
+      expect(res.stdout).toContain('- Codex opens their browser to sign in to Restless as part of that command.');
+      expect(res.stdout).toContain('npx restless mcp --agent codex --yes');
+      expect(writes('codex')).toEqual([]);
+    });
+
+    it('leaves the step out when that agent already has the server', async () => {
+      installClaude();
+      writeClaudeJson({ mcpServers: { 'restless-docs': { type: 'http', url: MCP_URL } } });
+      const res = await agent(['init'], { CLAUDECODE: '1' });
+      expect(res.stdout).toContain('## Step 4');
+      expect(res.stdout).not.toContain('MCP server');
+    });
+
+    it('has an agent it cannot name list what would change before it asks', async () => {
+      const res = await agent(['init']);
+      expect(res.stdout).toContain('## Optional, after everything else - the Restless MCP server');
+      expect(res.stdout).toContain('```\nnpx restless mcp --json\n```');
+      expect(res.stdout).toContain('`npx restless mcp --agent <claude|codex> --yes`');
+    });
+
+    it('names the command in what login --json prints', async () => {
+      installClaude();
+      world.writeRepo('docs/openapi.json', JSON.stringify({ openapi: '3.0.3', info: { title: 'Pets', version: '1' }, servers: [{ url: 'https://api.pets.example' }], paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } } }));
+      await agent(['register', '--oas', 'docs/openapi.json', '--dir', '.', '--name', 'Pets'], { CLAUDECODE: '1' });
+      await agent(['key', '--json'], { CLAUDECODE: '1' });
+      const res = await agent(['login', '--json'], { CLAUDECODE: '1' });
+
+      expect(JSON.parse(res.stdout)).toMatchObject({ ok: true, mcp: { command: 'npx restless mcp' } });
+      expect(calls('claude')).toEqual([]);
+    });
+  });
+
+  // ── init:oas ────────────────────────────────────────────────────────────
+  describe('init:oas', () => {
+    const HINT = '  Optional: npx restless mcp adds the Restless MCP server to your coding agent. It asks first and changes nothing without a yes.';
+    beforeEach(() => {
+      world.mappedRepo();
+      world.installCodex();
+      installClaude();
+    });
+
+    it('prints one line naming the command, runs nothing, and still ends on the done lines', async () => {
+      const res = await world.run(['init:oas', TOKEN]);
+
+      expect(res.status).toBe(0);
+      expect(res.stdout.split('\n').filter((l) => /mcp/i.test(l))).toEqual([HINT]);
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+      expect(res.lines.at(-1)).toBe(`${world.siteUrl}/api/pets`);
+      expect(calls('claude')).toEqual([]);
+      expect(fs.existsSync(path.join(world.home, '.codex', 'config.toml'))).toBe(false);
+      expect(fs.existsSync(path.join(world.home, '.claude.json'))).toBe(false);
+    });
+
+    it('keeps the claim link last when it ends on one', async () => {
+      world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.stdout).toContain(HINT);
+      expect(res.lines.at(-1)).toMatch(new RegExp(`^${world.siteUrl}/init/[a-f0-9]{32}$`));
+    });
+
+    it('says nothing about it in CI', async () => {
+      const res = await world.run(['init:oas', TOKEN], { env: { CI: 'true' } });
+      expect(res.status).toBe(0);
+      expect(res.stdout).not.toMatch(/mcp/i);
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+    });
+
+    it('names it as a field with --json, with stdout still one document', async () => {
+      const res = await world.run(['init:oas', TOKEN, '--json']);
+      expect(JSON.parse(res.stdout).mcp).toEqual({
+        command: 'npx restless mcp',
+        note: "Optional. Adds the Restless MCP server to the user's coding agent, which changes that agent's settings. Ask the user first; it changes nothing without --yes.",
+      });
+    });
+  });
+});
+
+// ── Reading an agent's settings, without the CLI ─────────────────────────
+describe('what is already configured', () => {
+  let dir;
+  let env;
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-mcp-')));
+    fs.mkdirSync(path.join(dir, 'bin'));
+    for (const name of ['claude', 'codex']) {
+      fs.writeFileSync(path.join(dir, 'bin', name), '#!/bin/sh\n');
+      fs.chmodSync(path.join(dir, 'bin', name), 0o755);
+    }
+    env = { PATH: path.join(dir, 'bin'), CLAUDE_CONFIG_DIR: dir, CODEX_HOME: dir };
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const codex = (toml) => {
+    fs.writeFileSync(path.join(dir, 'config.toml'), toml);
+    return planFor('codex', { cwd: dir, env });
+  };
+
+  it('is ready when the agent is installed and has no such server', () => {
+    expect(planFor('claude', { cwd: dir, env })).toMatchObject({
+      status: 'ready', installed: true, scope: 'user', inRepo: false,
+      command: `claude mcp add --transport http --scope user ${MCP_NAME} ${MCP_URL}`,
+    });
+    expect(planFor('codex', { cwd: dir, env })).toMatchObject({ status: 'ready', opensBrowser: true });
+    expect(planFor('claude', { cwd: dir, env: { ...env, PATH: '' } })).toMatchObject({ status: 'not-installed' });
+  });
+
+  it('honors CLAUDE_CONFIG_DIR, and ignores another project\'s local entry', () => {
+    fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({
+      projects: { '/somewhere/else': { mcpServers: { api: { type: 'http', url: MCP_URL } } } },
+    }));
+    expect(planFor('claude', { cwd: dir, env }).status).toBe('ready');
+    fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ mcpServers: { api: { type: 'http', url: MCP_URL.toUpperCase() } } }));
+    expect(planFor('claude', { cwd: dir, env })).toMatchObject({ status: 'configured', existing: { name: 'api', scope: 'user' } });
+  });
+
+  it('survives a settings file that is not JSON, or not an object', () => {
+    for (const text of ['{ not json', 'null', '[]', '"x"']) {
+      fs.writeFileSync(path.join(dir, '.claude.json'), text);
+      expect(planFor('claude', { cwd: dir, env }).status).toBe('ready');
+    }
+  });
+
+  it('reads Codex tables, quoted names, sub-tables and dotted keys', () => {
+    expect(codex(`[mcp_servers.docs]\nurl = "${MCP_URL}"\n`)).toMatchObject({ status: 'configured', existing: { name: 'docs' } });
+    expect(codex(`[mcp_servers."my docs".env]\nX = "1"\n[mcp_servers."my docs"]\nurl = "${MCP_URL}/"\n`).existing.name).toBe('my docs');
+    expect(codex(`mcp_servers.dotted.url = "${MCP_URL}"\n`).existing.name).toBe('dotted');
+    expect(codex(`[mcp_servers.bridge]\ncommand = "npx"\nargs = ["-y", "mcp-remote", "${MCP_URL}"]\n`).existing.name).toBe('bridge');
+  });
+
+  it('does not count a commented-out entry, another URL, or a name that only looks alike', () => {
+    expect(codex(`# [mcp_servers.docs]\n# url = "${MCP_URL}"\n`).status).toBe('ready');
+    expect(codex(`[mcp_servers.docs]\nurl = "${MCP_URL}-staging"\n`).status).toBe('ready');
+    expect(codex(`[mcp_servers.${MCP_NAME}-old]\nurl = "https://example.com"\n`).status).toBe('ready');
+    expect(codex(`[mcp_servers.${MCP_NAME}]\nurl = "https://example.com"\n`).status).toBe('name-taken');
+  });
+
+  it('leaves the playbook step out only when the server is already there', () => {
+    expect(mcpPlaybookStep({ cli: 'restless', agentSlug: 'codex', cwd: dir, env })).toContain('npx restless mcp --agent codex --yes');
+    codex(`[mcp_servers.docs]\nurl = "${MCP_URL}"\n`);
+    expect(mcpPlaybookStep({ cli: 'restless', agentSlug: 'codex', cwd: dir, env })).toBe('');
+    // An agent with no command of ours to run still gets the general step.
+    expect(mcpPlaybookStep({ cli: 'restless', agentSlug: 'cursor', cwd: dir, env })).toContain('npx restless mcp --agent cursor');
+  });
+});
+
+// `--agent` means "which agent's settings" on this one command, so it must
+// not also be read as "which agent is running this".
+describe('mcp --agent is not the agent driving the run', () => {
+  const saved = { argv: process.argv, env: { ...process.env }, out: process.stdout.isTTY, in: process.stdin.isTTY };
+  afterEach(() => {
+    process.argv = saved.argv;
+    for (const k of Object.keys(process.env)) delete process.env[k];
+    Object.assign(process.env, saved.env);
+    process.stdout.isTTY = saved.out;
+    process.stdin.isTTY = saved.in;
+  });
+
+  const load = async (argv) => {
+    vi.resetModules();
+    for (const k of ['CLAUDECODE', 'CLAUDE_CODE', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'RESTLESS_AGENT', 'CI', 'RESTLESS_INTERACTIVE', 'RESTLESS_NONINTERACTIVE']) delete process.env[k];
+    process.stdout.isTTY = true;
+    process.stdin.isTTY = true;
+    process.argv = ['node', 'restless', ...argv];
+    return import('../lib/env.js');
+  };
+
+  it('stays a person at a terminal', async () => {
+    const env = await load(['mcp', '--agent', 'codex']);
+    expect(env.detectAgent()).toBe(null);
+    expect(env.isInteractive()).toBe(true);
+  });
+
+  it('still names the driver on every other command', async () => {
+    const env = await load(['key', '--agent', 'cursor']);
+    expect(env.detectAgent()).toBe('cursor');
+    expect(env.isInteractive()).toBe(false);
+  });
+});

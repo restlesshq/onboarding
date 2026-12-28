@@ -49,7 +49,7 @@ One request per run, at the end of the run. Roughly a kilobyte.
 
 | | |
 | --- | --- |
-| Which command | `init`, `init:oas`, `update`, `context`… Anything we don't recognize is reported as `unknown`. Arguments are never sent, so the token in `init <token>` and `init:oas <token>` isn't either. |
+| Which command | `init`, `init:oas`, `update`, `context`, `mcp`… Anything we don't recognize is reported as `unknown`. Arguments are never sent, so the token in `init <token>` and `init:oas <token>` isn't either. |
 | Which flags | Flag *names* only, from a fixed list, and only the ones that change what the CLI does. |
 | How it ended | `ok`, `error` or `interrupted`, plus the exit code and an error *code* if there was one. |
 | How long it took | Total, and a breakdown by category: AI, package installs, network, scanning, waiting on you, animation. |
@@ -72,6 +72,13 @@ value is reported as `other` rather than passed through.
 - your hostname or username
 - your `RESTLESS_KEY`, setup keys, CLI tokens, onboarding tokens, or request IDs
 - project IDs or account IDs
+
+Nothing is sent about the Restless MCP server beyond that a `mcp` command ran
+and how it ended. Whether you said yes or no, to the question at the end of
+`init` or to `npx restless mcp` itself, is not sent, and neither is which coding
+agent it was for (the flag *name* `--agent` is counted, as on any command; its
+value is not). A No at the end of `init` is remembered so you aren't asked
+again, in `~/.restless/config.json` on your machine and nowhere else.
 
 The two IDs are randomly generated UUIDs. The per-machine one is stored in
 `~/.restless/config.json` and is **not** derived from your hostname, username,

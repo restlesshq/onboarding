@@ -56,6 +56,8 @@ import { isInitCli, runInitCli } from '../steps/init-cli.js';
 import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
 import { secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
+import { runMcp, offerMcp } from '../steps/mcp.js';
+import { mcpJsonHint } from '../lib/mcp.js';
 import {
   openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed, initTokenOrExit,
   welcomeNotes,
@@ -545,6 +547,7 @@ function printHelp() {
     ['feedback <request-id>', "Tell an API's maintainers what was confusing, missing, or broken"],
     ['update [projectId]', 'Refresh your spec, edit settings, and sync both to the dashboard'],
     ['submit-debug [log]', 'Send a run\'s debugging info to the Restless team so we can help (--email <you>)'],
+    ['mcp', 'Add the Restless MCP server to your coding agent. Asks first'],
     ['telemetry', 'Show or change whether anonymous usage data is sent'],
     ['help', 'Show this help'],
     ['--version', 'Print the installed CLI version'],
@@ -651,6 +654,11 @@ if (command === '--version' || command === '-v' || command === 'version') {
   setLogoSubtitle(`npx ${CLI_NAME} ${INIT_EVENTS}`);
   const code = await runInitEvents();
   await debug.flushAndExit(code);
+} else if (command === 'mcp') {
+  // ── npx restless mcp ───────────────────────────────────────────────────
+  // Adds the Restless MCP server to a coding agent, after a yes. Everything
+  // lives in `steps/mcp.js`.
+  await debug.flushAndExit(await runMcp());
 } else if (isInitOas(process.argv)) {
   // ── npx restless init:oas <token> (also `init oas`) ────────────────────
   // Ahead of the agent branch below: this command never hands over a
@@ -1330,6 +1338,11 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   setupInProgress = false;
 
+  // Setup is done and the project has an owner: the one moment `init` asks
+  // about the MCP server. Only ever of a person at a terminal, and before the
+  // done lines, which stay last.
+  if (account?.slug && !debug.unfinishedReasons().length) await offerMcp({ agent: setupAgent });
+
   // A slug means the project has an owner, whether the session claimed it or
   // the claim-link fallback did.
   if (onboarding && account?.slug) printDone(account.slug);
@@ -1868,6 +1881,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
     console.log(JSON.stringify({
       ok: true, loginUrl, projectId: entry.projectId, uploads: artifacts,
       ...(emailLinked !== null && { emailLinked }),
+      ...mcpJsonHint(CLI_NAME),
     }, null, 2));
   } else {
     console.log('');

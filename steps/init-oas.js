@@ -24,6 +24,7 @@ import generateOas from './generate-oas.js';
 import { provisionProjectKey } from './prepare-account.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
+import { mcpHintLine, mcpJsonHint } from '../lib/mcp.js';
 
 /**
  * `restless init:oas <token>`: get this repo's OpenAPI file into Restless,
@@ -452,6 +453,10 @@ export async function runInitOas({
       console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
     }
     console.log(`  ${dim('Commit the .restless/ folder with your code. Keep the key out of git.')}`);
+    // The one mention of the MCP server: a command to run later, never run
+    // here. Above the link or the done lines, which stay last. Not in CI,
+    // where there is no coding agent to add it to.
+    if (!process.env.CI) console.log(`  ${dim(mcpHintLine(CLI_NAME))}`);
     // Last thing before the link or the done line, so it is not lost above them.
     if (envGit.lines.length) warnAboutEnv();
     else console.log('');
@@ -478,7 +483,7 @@ export async function runInitOas({
       // with is the one that just failed.
       const next = readByAgent() ? AGENT_GIVE_LINK : null;
       if (asJson) {
-        out.result({ ok: true, claimed: false, claimUrl: link.loginUrl, reason: why, ...(next && { next: next.replace('the link below', 'the link in claimUrl') }), ...summary });
+        out.result({ ok: true, claimed: false, claimUrl: link.loginUrl, reason: why, ...(next && { next: next.replace('the link below', 'the link in claimUrl') }), ...summary, ...mcpJsonHint(CLI_NAME) });
         return 0;
       }
       console.log(`  ${yellow('!')} Not in your account yet: ${why}.`);
@@ -491,7 +496,7 @@ export async function runInitOas({
     // ── 7. Done ───────────────────────────────────────────────────
     const url = `${SITE_URL}/api/${claim.slug}`;
     if (asJson) {
-      out.result({ ok: true, claimed: true, message: DONE_LINE, url, projectSlug: claim.slug, ...summary });
+      out.result({ ok: true, claimed: true, message: DONE_LINE, url, projectSlug: claim.slug, ...summary, ...mcpJsonHint(CLI_NAME) });
       return 0;
     }
     // These two lines, exactly, last. The dashboard's prompt tells the coding
