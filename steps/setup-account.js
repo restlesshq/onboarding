@@ -8,7 +8,7 @@ import { SITE_URL, CLI_NAME } from '../lib/config.js';
 import { isInteractive } from '../lib/env.js';
 import { hashWriteKey, stageForClaim } from '../lib/project-init.js';
 import { claimWithSession } from '../lib/context-auth.js';
-import { claimThroughSession, OWNED_LINE } from '../lib/onboarding-session.js';
+import { claimThroughSession, fallbackReason, OWNED_LINE } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
 
 function openBrowser(url) {
@@ -257,7 +257,7 @@ export default async function setupAccount({
     if (claim.setupKey) setupKey = claim.setupKey;
     direct = claim.outcome === 'claimed'
       ? { ok: true, email: '', slug: claim.slug }
-      : { ok: false, reason: claim.reason };
+      : { ok: false, reason: claim.reason, status: claim.status };
   } else {
     direct = await claimWithSession({ projectId, setupKey, token: sessionToken });
   }
@@ -313,6 +313,12 @@ export default async function setupAccount({
   // With an onboarding session, getting here means it wouldn't take the
   // claim. The link takes over, so tell the page where to look.
   onboarding?.handOff();
+  // And tell the person at the terminal why a setup that began on their
+  // dashboard ends on a link after all. Mid-run there was nowhere to say it:
+  // the step tree owns the screen.
+  const whyLink = onboarding
+    ? [`  ${dim(`Your dashboard couldn't connect this by itself: ${fallbackReason(direct)}.`)}`, '']
+    : [];
 
   // Non-interactive (agent / CI): claiming the project is a human action -
   // it needs a browser login that no one is here to complete, and the auth
@@ -324,6 +330,7 @@ export default async function setupAccount({
       uploadDoneLine,
       uploadDoneLine ? '' : null,
       `  ${green('✓')} SDK is installed and your spec is uploaded.`,
+      ...whyLink,
       `  Claim your project on Restless when you're ready (opens a browser login):`,
       '',
       `    ${cyan(loginUrl)}`,
@@ -342,6 +349,7 @@ export default async function setupAccount({
     '',
     ...recap,
     '',
+    ...whyLink,
     `  ${green(bold('❯ Press Enter to open your browser and log in'))}`,
     '',
     dim('  Didn’t open? Paste this link instead:'),

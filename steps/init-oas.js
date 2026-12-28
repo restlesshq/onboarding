@@ -16,7 +16,7 @@ import { onReportedError, isFatalExit } from '../lib/errors.js';
 import {
   DONE_LINE, ONBOARDING_URL, positionals, findSessionToken, openSession, endpointFraction,
   claimThroughSession, publicReason,
-  fetchAccountLabel,
+  fetchAccountLabel, EXPIRED_MESSAGE, deadNotice, fallbackReason,
 } from '../lib/onboarding-session.js';
 import { announceAccount, ACCOUNT_CHECK_FAILED } from './init-token.js';
 import generateOas from './generate-oas.js';
@@ -157,13 +157,6 @@ async function chooseProvider({ hasClaude, hasCodex, hasCodexAuth }) {
   return null;
 }
 
-/** Why the session couldn't take the claim, for the person reading the terminal. */
-function fallbackReason({ status }) {
-  if (status === 404) return 'this command expired or was already used';
-  if (status === 409) return 'this command was already used for another project';
-  return "we couldn't reach your dashboard session";
-}
-
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /**
@@ -232,7 +225,7 @@ export async function runInitOas({
   // No answer, no work.
   const label = await fetchAccountLabel({ token, fetchImpl });
   debug.log('init-oas.account', { ok: label.ok, status: label.ok ? 200 : label.status });
-  if (label.expired) return fail(`This command has expired. Get a new one at ${ONBOARDING_URL}`, { userError: true });
+  if (label.expired) return fail(EXPIRED_MESSAGE, { userError: true });
   if (!label.ok) return fail(ACCOUNT_CHECK_FAILED, { code: 'network-unreachable' });
   const { account } = label;
   await announceAccount(account, { cwd });
@@ -245,8 +238,16 @@ export async function runInitOas({
   const checked = await session.check();
   debug.log('init-oas.token-check', { ok: checked.ok, status: checked.status });
   if (checked.expired) {
-    return fail(`This command has expired. Get a new one at ${ONBOARDING_URL}`, { userError: true });
+    return fail(EXPIRED_MESSAGE, { userError: true });
   }
+  // From here a dead token is news the moment it arrives (it was revoked, or
+  // the page minted a new command in its place): the run goes on, but whoever is
+  // watching the terminal shouldn't wait for the end to learn why it won't
+  // finish on the page. Through `console.log`, so `--json` keeps its stdout.
+  session.onDead = () => {
+    debug.log('init-oas.token-died');
+    for (const line of deadNotice()) console.log(line);
+  };
 
   // A failure raised inside a step (`fatalError`) prints its own block on
   // stdout and posts itself to the page; this adds the two things an

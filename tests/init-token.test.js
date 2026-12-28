@@ -98,7 +98,7 @@ describe('init <token> inside a coding agent', () => {
       const res = await agent(['init', TOKEN]);
 
       expect(res.status).toBe(1);
-      expect(res.stdout).toContain(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+      expect(res.stdout).toContain(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
       expect(res.stdout).not.toContain('instructions for');
       expect(world.calls.map((c) => c.route)).toEqual(['account']);
     });
@@ -170,7 +170,7 @@ describe('init <token> inside a coding agent', () => {
     const res = await agent(['init', TOKEN]);
 
     expect(res.status).toBe(1);
-    expect(res.stdout).toContain(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+    expect(res.stdout).toContain(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
     expect(res.stdout).not.toContain('instructions for');
     expect(stored()).toEqual([]);
     expect(world.calls.map((c) => c.route)).toEqual(['account', 'events']);
@@ -185,6 +185,23 @@ describe('init <token> inside a coding agent', () => {
     expect(res.stdout).not.toContain('Your API is in Restless');
     expect(world.calls).toEqual([]);
     expect(stored()).toEqual([]);
+  });
+
+  it('leaves verify at its one request when setup did not start from the dashboard', async () => {
+    await agent(['init']);
+    world.writeRepo('.restless/openapi.json', JSON.stringify({
+      openapi: '3.0.3',
+      info: { title: 'Pets', version: '1' },
+      paths: Object.fromEntries(['/pets', '/owners', '/health'].map((p) => [p, { get: { responses: { 200: { description: 'ok' } } } }])),
+    }));
+    expect((await agent(['register', '--oas', '.restless/openapi.json', '--name', 'Pets'])).status).toBe(0);
+    expect((await agent(['key', '--json', '--email', 'dev@example.com'])).status).toBe(0);
+
+    const res = await agent(['verify', '--json', '--url', world.siteUrl, '--path', '/pets']);
+
+    expect(JSON.parse(res.stdout)).toMatchObject({ ok: true, state: 'ok', landed: true });
+    expect(world.calls.filter((c) => c.route === 'app').map((c) => c.url)).toEqual(['/pets']);
+    expect(world.calls.filter((c) => c.route === 'events' || c.route === 'project')).toEqual([]);
   });
 
   it('lets the latest init decide: one without a token forgets an earlier token', async () => {
@@ -334,6 +351,89 @@ describe('init <token> inside a coding agent', () => {
       expect(world.posts().at(-1)).toEqual({
         token: TOKEN, kind: 'status', message: 'A live request reached Restless', progress: 80,
       });
+    });
+
+    // One `verify` is one row in the page's "Test your API" step. The guided
+    // flow's test sends three requests; this gets an agent's setup the same.
+    describe('a passing verify', () => {
+      const WIDER_SPEC = JSON.stringify({
+        openapi: '3.0.3',
+        info: { title: 'Pets', version: '1' },
+        paths: {
+          '/pets': { get: { responses: { 200: { description: 'ok' } } } },
+          '/owners': { get: { responses: { 200: { description: 'ok' } } }, post: { responses: { 201: { description: 'made' } } } },
+          '/health': { get: { responses: { 200: { description: 'ok' } } } },
+          '/admin/stats': { get: { responses: { 200: { description: 'ok' } } } },
+          '/pets/{id}': {
+            get: { parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }], responses: { 200: { description: 'ok' } } },
+            delete: { responses: { 204: { description: 'gone' } } },
+          },
+        },
+      });
+      const appCalls = () => world.calls.filter((c) => c.route === 'app').map((c) => `${c.method} ${c.url}`);
+      const verify = () => agent(['verify', '--json', '--url', world.siteUrl, '--path', '/pets']);
+      const setUp = async () => {
+        world.writeRepo('.restless/openapi.json', WIDER_SPEC);
+        await register();
+        await agent(['key', '--json']);
+      };
+
+      it('sends two more GETs to other endpoints in the spec, after the verdict', async () => {
+        await setUp();
+        const res = await verify();
+
+        expect(res.status).toBe(0);
+        // The verdict and its JSON are what they were with one request.
+        expect(JSON.parse(res.stdout)).toEqual({
+          url: `${world.siteUrl}/pets`, state: 'ok', status: 200, requestId: 'req_1', landed: true, ok: true,
+        });
+        // The one that was asked for first, then two the page can show beside
+        // it: safe GETs only, never the admin route, a write, or the same path.
+        expect(appCalls()[0]).toBe('GET /pets');
+        expect(appCalls().slice(1).sort()).toEqual(['GET /health', 'GET /owners']);
+        const routes = world.calls.map((c) => c.route);
+        expect(routes.indexOf('logsPoll')).toBeLessThan(routes.lastIndexOf('app'));
+      });
+
+      it('passes just the same when those extra requests fail or are refused', async () => {
+        await setUp();
+        world.routes.app = (_body, call) => (call.url === '/pets'
+          ? { status: 200, headers: { 'x-restless-id': 'req_1' }, body: {} }
+          : { status: 500, body: {} });
+        const res = await verify();
+
+        expect(res.status).toBe(0);
+        expect(JSON.parse(res.stdout)).toMatchObject({ ok: true, state: 'ok' });
+        expect(appCalls()).toHaveLength(3);
+      });
+
+      it('sends none when the check fails: the agent is about to fix it and run it again', async () => {
+        await setUp();
+        world.routes.app = () => ({ status: 200, body: {} });
+        expect((await verify()).status).toBe(1);
+        expect(appCalls()).toEqual(['GET /pets']);
+      });
+    });
+
+    it('says the dashboard command died as soon as one of them finds out, on stderr, and login ends on the link', async () => {
+      await register();
+      world.routes.events = () => ({ status: 404, body: { error: 'unknown_session' } });
+      const key = await agent(['key', '--json']);
+
+      // The command itself is untouched: same exit, same JSON on stdout.
+      expect(key.status).toBe(0);
+      expect(JSON.parse(key.stdout)).toMatchObject({ ok: true });
+      expect(key.stderr).toContain('The dashboard command this setup started from expired, was replaced, or was already used');
+      expect(key.stderr).toContain('ends with a link to open');
+      expect(key.stderr).not.toContain(TOKEN);
+      // The token is forgotten, so it is said once and not by every command after.
+      expect(stored()).toEqual([]);
+
+      const login = await agent(['login']);
+      expect(login.status).toBe(0);
+      expect(login.stderr).not.toContain('expired, was replaced');
+      expect(login.stdout).toMatch(/\/init\/[a-f0-9]{32}/);
+      expect(login.stdout).not.toContain('Your API is in Restless');
     });
 
     it('falls back to the claim link when the session will not take the project', async () => {

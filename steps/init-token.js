@@ -1,10 +1,14 @@
 import { execFileSync } from 'child_process';
+import path from 'path';
 import { bold, dim, green, red, yellow } from '../lib/ui.js';
 import { CLI_NAME, SITE_URL } from '../lib/config.js';
 import { isAgent, isInteractive } from '../lib/env.js';
-import { checkSiteUrl } from '../lib/site-url.js';
+import { checkSiteUrl, isLoopback } from '../lib/site-url.js';
+import { loadSettings } from '../lib/settings.js';
+import { loadOas } from '../lib/oas-auth.js';
+import { candidateUrl, findTestCandidates } from '../lib/test-endpoint.js';
 import {
-  DONE_LINE, ONBOARDING_URL, openSession, resumeSession, saveSessionToken, clearSessionToken,
+  DONE_LINE, EXPIRED_MESSAGE, deadNotice, openSession, resumeSession, saveSessionToken, clearSessionToken,
   endpointFraction, claimThroughSession, OWNED_LINE, fetchAccountLabel, labelDomain,
 } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
@@ -98,7 +102,7 @@ async function accountOrExit(token) {
   if (found.ok) return found.account;
   console.log('');
   if (found.expired) {
-    console.log(red(`  ✗ This command has expired. Get a new one at ${ONBOARDING_URL}`));
+    console.log(red(`  ✗ ${EXPIRED_MESSAGE}`));
     // The user's to fix, with a new command. Not a failed setup worth a log.
     debug.skipReport('onboarding: expired token');
   } else {
@@ -129,11 +133,18 @@ export async function openOnboardingOrExit(token) {
   debug.log('onboarding.token-check', { ok: checked.ok, status: checked.status });
   if (checked.expired) {
     console.log('');
-    console.log(red(`  ✗ This command has expired. Get a new one at ${ONBOARDING_URL}`));
+    console.log(red(`  ✗ ${EXPIRED_MESSAGE}`));
     console.log('');
     // The user's to fix, with a new command. Not a failed setup worth a log.
     debug.skipReport('onboarding: expired token');
     await debug.flushAndExit(1);
+  }
+  // A token that dies from here on is said when it is first seen. Not at a
+  // terminal, though: the guided flow owns the screen there, and a line
+  // written under it would be drawn over. That run says it where it hands
+  // out the claim link (`steps/setup-account.js`).
+  if (!isInteractive()) {
+    session.onDead = () => process.stderr.write(`${deadNotice().join('\n')}\n`);
   }
   return session;
 }
@@ -197,6 +208,69 @@ export function projectRegistered(rootDir, { projectId, setupKey } = {}) {
   const session = resumeSession(rootDir);
   session?.nameProject({ projectId, setupKey });
   session?.status('Project registered', 50);
+}
+
+/** How many more requests a passing `verify` sends, and how long each may take. */
+const MORE_REQUESTS = 2;
+const MORE_TIMEOUT_MS = 5000;
+
+/**
+ * Where those go: GETs to other endpoints in this repo's spec, picked the way
+ * the guided flow's test step picks its three, skipping the one `verify` just
+ * hit. None unless `base` is this machine: `verify --url` may be pointed at
+ * any server, and only a local one is ours to send unasked-for requests to.
+ */
+export function moreTestUrls(rootDir, base, verified) {
+  try {
+    if (!isLoopback(new URL(base).hostname)) return [];
+    const entry = loadSettings(rootDir).apis?.find((a) => a.projectId) || null;
+    if (!entry?.oasFile) return [];
+    const oas = loadOas(path.resolve(rootDir, entry.oasFile));
+    const seen = new Set([new URL(verified).pathname]);
+    const urls = [];
+    for (const candidate of findTestCandidates(oas, { max: 10 })) {
+      if (candidate.method !== 'GET') continue;
+      const url = candidateUrl(candidate, base);
+      // A path parameter the spec never declared has no example to fill in.
+      if (/[{}]/.test(url)) continue;
+      const { pathname } = new URL(url);
+      if (seen.has(pathname)) continue;
+      seen.add(pathname);
+      urls.push(url);
+      if (urls.length === MORE_REQUESTS) break;
+    }
+    return urls;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * `verify` passed, in a setup that began as `init <token>`. A no-op for any
+ * other setup, which is why this is here and not in `verify` itself: without
+ * a token `verify` sends its one request, as it always has.
+ *
+ * The page hears a request arrived. Then, because its "Test your API" step
+ * lists requests as they land and one `verify` is one row, up to two more go
+ * out. They come after the verdict and never change it, and what they answer
+ * is not read: a 401 or a 404 is a row on the page like any other.
+ */
+export async function verifyPassed(rootDir, base, verified, { fetchImpl = fetch } = {}) {
+  const session = resumeSession(rootDir);
+  if (!session) return;
+  session.status('A live request reached Restless', 80);
+  const urls = moreTestUrls(rootDir, base, verified);
+  const statuses = await Promise.all(urls.map(async (url) => {
+    try {
+      const res = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(MORE_TIMEOUT_MS) });
+      // Sent to be seen by the SDK, not read: a large list is not downloaded.
+      try { await res.body?.cancel(); } catch {}
+      return res.status;
+    } catch {
+      return 0;
+    }
+  }));
+  debug.log('verify.more-requests', { sent: urls.length, statuses });
 }
 
 /**

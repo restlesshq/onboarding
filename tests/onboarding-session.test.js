@@ -6,6 +6,7 @@ import {
   activityFromSpinner, claimThroughSession, clearSessionToken, createSession, DONE_LINE, endpointFraction,
   findSessionToken, loadSessionToken, positionals, publicReason, safeLine, saveSessionToken, secretsFromArgv,
   sessionTokenFromArgv, accountLabel, fetchAccountLabel, labelDomain, resumeSession,
+  deadNotice, fallbackReason, EXPIRED_MESSAGE,
 } from '../lib/onboarding-session.js';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
@@ -498,6 +499,93 @@ describe('posting progress', () => {
     const started = Date.now();
     await session.flush(40);
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+// A revoke, a replaced command or the idle limit all look the same from here:
+// a post that was fine a moment ago is answered 404. The run carries on to a
+// claim link, and whoever is watching hears why now, not half a minute later.
+describe('a token that dies mid-run', () => {
+  const diesAfter = (good) => {
+    let n = 0;
+    return fakeServer(() => (++n > good ? { status: 404, json: { error: 'unknown_session' } } : { status: 204 }));
+  };
+
+  it('is told once, at the first post that finds it dead, and nothing is posted after', async () => {
+    const server = diesAfter(2);
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+    expect((await session.check()).ok).toBe(true);
+    const told = vi.fn();
+    session.onDead = told;
+
+    session.status('Reading your code', 10);
+    await session.flush();
+    expect(told).not.toHaveBeenCalled();
+
+    session.status('Writing your OpenAPI file', 40);
+    await session.flush();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(session.dead).toBe(true);
+
+    session.status('Uploading to Restless', 90);
+    session.activity('Checking the file');
+    await session.flush();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(server.calls).toHaveLength(3);
+  });
+
+  it('leaves a token that was dead from the start to the check, which reports it itself', async () => {
+    const server = diesAfter(0);
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+    expect((await session.check()).expired).toBe(true);
+    const told = vi.fn();
+    session.onDead = told;
+    session.status('Reading your code', 10);
+    await session.flush();
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it('says nothing once the run has ended: a failure or a hand-off has already had its say', async () => {
+    for (const end of [(s) => s.error('The upload was refused'), (s) => s.handOff()]) {
+      const server = diesAfter(0);
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+      const told = vi.fn();
+      session.onDead = told;
+      end(session);
+      await session.flush();
+      expect(session.dead).toBe(true);
+      expect(told).not.toHaveBeenCalled();
+    }
+  });
+
+  it('is not told by a 404 at the claim, whose caller says so itself', async () => {
+    const server = fakeServer((url) => (url.endsWith('/claim') ? { status: 404, json: { error: 'unknown_session' } } : { status: 204 }));
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl, sleep: async () => {} });
+    const told = vi.fn();
+    session.onDead = told;
+    const claim = await claimThroughSession({ session, rootDir: fs.mkdtempSync(path.join(os.tmpdir(), 'restless-dead-')), projectId: 'p1', setupKey: 'sk1' });
+    expect(claim.outcome).toBe('fallback');
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it('survives a listener that throws', async () => {
+    const server = diesAfter(0);
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+    session.onDead = () => { throw new Error('listener broke'); };
+    session.status('Reading your code', 10);
+    await expect(session.flush()).resolves.toBeUndefined();
+    expect(session.dead).toBe(true);
+  });
+
+  it('covers a revoked command in every message about a dead token, and promises a link', () => {
+    const words = 'expired, was replaced, or was already used';
+    expect(EXPIRED_MESSAGE).toMatch(new RegExp(`^This command ${words}\\. Get a new one at .+/onboarding$`));
+    expect(fallbackReason({ status: 404 })).toBe(`this command ${words}`);
+    expect(fallbackReason({ status: 409 })).toBe('this command was already used for another project');
+    expect(fallbackReason({ status: 0 })).toBe("we couldn't reach your dashboard session");
+    expect(deadNotice()[0]).toContain(`This command ${words}`);
+    expect(deadNotice('The dashboard command this setup started from')[0]).toContain(`started from ${words}`);
+    expect(deadNotice().join(' ')).toContain('ends with a link to open');
   });
 });
 

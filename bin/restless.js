@@ -57,7 +57,7 @@ import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } fro
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
 import { sessionTokenFromArgv, secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
 import {
-  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin,
+  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed,
   welcomeNotes,
 } from '../steps/init-token.js';
 
@@ -1775,7 +1775,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   }
   // Only a pass is news for the onboarding page: a failing check is one the
   // agent is about to fix and run again.
-  if (result.ok) postProgress(resolveProjectDirs(process.cwd()).rootDir, 'A live request reached Restless', 80);
+  if (result.ok) await verifyPassed(resolveProjectDirs(process.cwd()).rootDir, base, target);
   await debug.flushAndExit(result.ok ? 0 : 1);
 
 } else if (command === 'login' || command === 'claim') {

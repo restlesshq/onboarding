@@ -54,7 +54,7 @@ describe('init:oas <token>', () => {
       const res = await world.run(['init:oas', TOKEN]);
 
       expect(res.status).toBe(1);
-      expect(res.stderr.trim()).toBe(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+      expect(res.stderr.trim()).toBe(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
       // Whose account, then the check itself, and nothing registered or written.
       expect(routes()).toEqual(['account', 'events']);
       expect(world.calls[1]).toMatchObject({
@@ -115,7 +115,7 @@ describe('init:oas <token>', () => {
       const res = await world.run(['init:oas', TOKEN]);
 
       expect(res.status).toBe(1);
-      expect(res.stderr.trim()).toBe(`This command has expired. Get a new one at ${world.siteUrl}/onboarding`);
+      expect(res.stderr.trim()).toBe(`This command expired, was replaced, or was already used. Get a new one at ${world.siteUrl}/onboarding`);
       expect(routes()).toEqual(['account']);
       expect(res.stdout).not.toContain('Restless account');
     });
@@ -650,7 +650,7 @@ describe('init:oas <token>', () => {
     });
 
     it.each([
-      ['an unknown session', 404, 'unknown_session', 'this command expired or was already used'],
+      ['an unknown session', 404, 'unknown_session', 'this command expired, was replaced, or was already used'],
       ['a token spent on another project', 409, 'session_used', 'this command was already used for another project'],
     ])('falls back to the claim link on %s', async (_label, status, error, why) => {
       world.routes.claim = () => ({ status, body: { error } });
@@ -681,6 +681,55 @@ describe('init:oas <token>', () => {
         // Said only once the link exists, so it is never a promise of a link that failed.
         expect(routes().lastIndexOf('events')).toBeGreaterThan(routes().indexOf('authStart'));
       }
+    });
+
+    // What the app's revoke-mid-run check found: the first 404 arrived half a
+    // minute before the run said anything about it.
+    describe('when the command is revoked mid-run', () => {
+      const NOTICE = 'This command expired, was replaced, or was already used, so your dashboard has stopped following this setup.';
+      const revokeAfterStart = () => {
+        let posts = 0;
+        // The token check passes; every post after it, and the claim, is a 404.
+        world.routes.events = () => (++posts > 1 ? { status: 404, body: { error: 'unknown_session' } } : { status: 204 });
+        world.routes.claim = () => ({ status: 404, body: { error: 'unknown_session' } });
+      };
+
+      it('says so when it first finds out, carries on, and ends on the claim link', async () => {
+        revokeAfterStart();
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(0);
+        expect(res.stdout.split(NOTICE)).toHaveLength(2);
+        expect(res.stdout).toContain('Carrying on: setup still finishes, and ends with a link to open');
+        // Said before the work that followed it, not with the summary at the end.
+        expect(res.stdout.indexOf(NOTICE)).toBeLessThan(res.stdout.indexOf('Uploaded docs/openapi.json'));
+        expect(res.stdout).toContain('Not in your account yet: this command expired, was replaced, or was already used.');
+        expect(res.stdout).not.toContain('Your API is in Restless');
+        expect(res.lines.at(-1)).toMatch(new RegExp(`^${world.siteUrl}/init/[a-f0-9]{32}$`));
+        // One post met the 404, and none was sent after it.
+        expect(routes().filter((r) => r === 'events')).toHaveLength(2);
+        expect(world.debugLog()).not.toContain(TOKEN);
+      });
+
+      it('keeps stdout a single JSON document with --json: the notice goes to stderr', async () => {
+        revokeAfterStart();
+        const res = await world.run(['init:oas', TOKEN, '--json']);
+
+        expect(res.status).toBe(0);
+        expect(JSON.parse(res.stdout)).toMatchObject({
+          ok: true, claimed: false, reason: 'this command expired, was replaced, or was already used',
+        });
+        expect(res.stderr.split(NOTICE)).toHaveLength(2);
+      });
+
+      it('does not promise a link at the end of a run that failed', async () => {
+        world.routes.events = (body) => (body?.kind === 'error' ? { status: 404, body: { error: 'unknown_session' } } : { status: 204 });
+        world.routes.oas = () => ({ status: 500, body: {} });
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(1);
+        expect(res.stdout + res.stderr).not.toContain('Carrying on');
+      });
     });
 
     it('falls back to the claim link when the claim keeps failing, and tells the page', async () => {

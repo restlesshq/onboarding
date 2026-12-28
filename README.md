@@ -375,8 +375,9 @@ Your API is in Restless
 
 The token is single use and short lived: it expires an hour after the page
 shows it if nothing has run, and it claims exactly one project. If it has
-expired, the command says so and stops before doing any work, and the page
-gives you a new one. The CLI keeps it out of your repo, out of its debug log,
+expired, been used, or been replaced by a newer command from the page, the
+command says so and stops before doing any work, and the page gives you a new
+one. The CLI keeps it out of your repo, out of its debug log,
 and out of telemetry.
 
 ## Whose account
@@ -453,9 +454,11 @@ case (`git rm --cached .env`, then ignore it). With `--json` the warning is in
 the file is tracked. `npx restless key` warns the same way.
 
 If the dashboard's session can't take the project (the token expired mid-run,
-or was already used), your work is not thrown away: the spec is uploaded, and
-the command prints the claim link `npx restless login` would have, for you to
-open instead. The onboarding page says to look in your terminal for it.
+was replaced by a newer command, or was already used), your work is not thrown
+away: the spec is uploaded, and the command prints the claim link
+`npx restless login` would have, for you to open instead. The command says so
+as soon as it finds out, not only at the end, and while the page can still be
+told, it says to look in your terminal for the link.
 
 ## `init <token>` inside a coding agent
 
@@ -466,6 +469,18 @@ playbook's last command, `npx restless login`, which connects the project to
 your account and prints `Your API is in Restless`. On the way, `npx restless key`
 registers the project and tells the page which one it is, so the request
 `npx restless verify` sends shows up there.
+
+In a setup started this way, a `verify` that passes against a server on your
+own machine also sends up to two more GET requests, to other endpoints in your
+spec, so the page has more than one request to show. They are picked the way
+the guided setup's test picks its own (no admin or internal routes, nothing
+that writes), sent after the verdict, and never change it. Without a token,
+and for any `--url` that isn't this machine, `verify` sends its one request as
+always.
+
+If the dashboard's command stops working partway (it expired, was replaced by
+a newer one, or was already used), the next of these commands says so on
+stderr and setup carries on: `npx restless login` then ends on a claim link.
 
 # MCP Events
 

@@ -442,7 +442,7 @@ describe('the CLI itself, with a newer version on the registry', () => {
       const res = await run(['init:oas', TOKEN]);
 
       expect(res.status).toBe(1);
-      expect(res.stderr).toContain('This command has expired.');
+      expect(res.stderr).toContain('This command expired, was replaced, or was already used.');
       expect(res.stderr).not.toContain('carrying on');
       expect(npmRuns()).toHaveLength(1);
       expect(world.calls.map((c) => c.route)).toEqual(['account']);

@@ -66,6 +66,8 @@ describe('setupAccount claim', () => {
     expect(fetchSpy.mock.calls[0][0]).toMatch(/\/api\/auth\/start$/);
     expect(result).toEqual({ apiKey: 'rk_1' });
     expect(text).toMatch(/\/init\/[0-9a-f]{32}/);
+    // Nothing about a dashboard: this setup never had one.
+    expect(text).not.toContain('dashboard');
   });
 
   it('stops waiting on the browser claim after the time limit, and says how to finish', async () => {
@@ -148,6 +150,18 @@ describe('setupAccount with an onboarding session', () => {
     expect(result).toEqual({ apiKey: 'rk_1' });
     expect(text).toMatch(/\/init\/[0-9a-f]{32}/);
     expect(text).not.toContain(TOKEN);
+    // And the terminal is told why a dashboard setup ends on a link after all.
+    expect(text).toContain("Your dashboard couldn't connect this by itself: this command was already used for another project.");
+  });
+
+  it('says a dead token is why it ends on a link: the guided screen had nowhere to say it mid-run', async () => {
+    const { session } = await onboardingWith({ status: 404, json: { error: 'unknown_session' } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+
+    const { text } = await run({ onboarding: session });
+
+    expect(text).toContain("Your dashboard couldn't connect this by itself: this command expired, was replaced, or was already used.");
+    expect(text).toMatch(/\/init\/[0-9a-f]{32}/);
   });
 
   it('renews an expired setup key, claims with the new one, and would link with it too', async () => {

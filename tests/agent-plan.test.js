@@ -273,6 +273,17 @@ describe('buildAgentPlan for an onboarding session', () => {
     expect(text).not.toContain('hand them a claim link');
   });
 
+  it('tells the agent a passing verify sends a couple more requests, and only in this playbook', () => {
+    const more = 'it also sends up to two\nmore GET requests';
+    const step = (text) => text.slice(text.indexOf('## Step 3'), text.indexOf('## Step 4'));
+    expect(step(plan({ onboarding: true }))).toContain(more);
+    expect(plan()).not.toContain(more);
+    // With that paragraph out, step 3 is the one every other setup is given.
+    const stepThree = step(plan({ onboarding: true }));
+    const paragraph = stepThree.slice(stepThree.indexOf('\nWhen it reports'), stepThree.indexOf('\nA non-2xx status'));
+    expect(stepThree.replace(paragraph, '')).toBe(step(plan()));
+  });
+
   it('never carries the token: the playbook lands in the agent\'s context', () => {
     expect(plan({ onboarding: true })).not.toMatch(/\b[a-f0-9]{32}\b/);
   });
