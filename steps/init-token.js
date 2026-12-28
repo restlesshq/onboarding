@@ -86,6 +86,17 @@ export function postProgress(rootDir, message, progress) {
 }
 
 /**
+ * `key`, for a setup that began as `init <token>`: `key` is the command that
+ * registers the project, so this is where its page learns which project to
+ * watch, before `verify` sends the request it will want to show.
+ */
+export function projectRegistered(rootDir, { projectId, setupKey } = {}) {
+  const session = resumeSession(rootDir);
+  session?.nameProject({ projectId, setupKey });
+  session?.status('Project registered', 50);
+}
+
+/**
  * `login`, for a setup that began as `init <token>`: claim the staged project
  * through the session, with no link to open.
  *

@@ -146,6 +146,63 @@ describe('init <token> inside a coding agent', () => {
       });
     });
 
+    describe('naming the project for the page, so it can show the test requests live', () => {
+      const projectCalls = () => world.calls.filter((c) => c.route === 'project');
+      const verify = () => agent(['verify', '--json', '--url', world.siteUrl, '--path', '/pets']);
+
+      it('is done once, by key, as soon as the project is registered and before verify sends anything', async () => {
+        await register();
+        expect(projectCalls()).toEqual([]);
+        expect((await agent(['key', '--json'])).status).toBe(0);
+
+        expect(projectCalls().map((c) => c.body)).toEqual([{ token: TOKEN, project_id: 'p1', setup_key: 'sk1' }]);
+        expect(projectCalls()[0].url).not.toContain(TOKEN);
+
+        await verify();
+        expect((await agent(['login'])).status).toBe(0);
+        // Not again from verify or login, and in the order the page needs.
+        expect(projectCalls()).toHaveLength(1);
+        const routes = world.calls.map((c) => c.route);
+        expect(routes.indexOf('init')).toBeLessThan(routes.indexOf('project'));
+        expect(routes.indexOf('project')).toBeLessThan(routes.indexOf('app'));
+        expect(routes.indexOf('project')).toBeLessThan(routes.indexOf('claim'));
+        // The setup key went in that body and nowhere it could be read back from.
+        expect(world.debugLog()).not.toContain(TOKEN);
+        expect(world.debugLog()).not.toContain('sk1');
+      });
+
+      for (const [status, error] of [[404, 'unknown_session'], [409, 'session_used'], [401, 'setup_key_invalid'], [500, 'failed']]) {
+        it(`does not fail key, or change how login claims, when it is answered ${status} ${error}`, async () => {
+          world.routes.project = () => ({ status, body: { error } });
+          await register();
+          const key = await agent(['key', '--json']);
+
+          expect(key.status).toBe(0);
+          expect(JSON.parse(key.stdout)).toMatchObject({ ok: true });
+          expect(projectCalls()).toHaveLength(1);
+          expect(statuses().at(-1)).toBe('Project registered');
+          expect(world.posts('error')).toEqual([]);
+          // The token is kept, and login still claims with it, with the same body as ever.
+          expect(stored()).toHaveLength(1);
+          const login = await agent(['login']);
+          expect(login.status).toBe(0);
+          expect(login.lines.at(-2)).toBe('Your API is in Restless');
+          expect(world.calls.find((c) => c.route === 'claim').body).toEqual({ token: TOKEN, project_id: 'p1', setup_key: 'sk1' });
+        });
+      }
+
+      it('is not done by a setup that has no token', async () => {
+        await agent(['init']);
+        await register();
+        expect((await agent(['key', '--json'])).status).toBe(0);
+        await verify();
+        await agent(['login']);
+
+        expect(world.calls.map((c) => c.route)).toContain('init');
+        expect(projectCalls()).toEqual([]);
+      });
+    });
+
     it('posts that a live request arrived when verify passes, and nothing when it fails', async () => {
       await register();
       await agent(['key', '--json']);

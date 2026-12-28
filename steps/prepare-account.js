@@ -148,7 +148,7 @@ export async function provisionProjectKey({ rootDir, apiRootDir, apiDir, agent, 
  * --watch) will restart once - and that restart will already see
  * `RESTLESS_KEY` in `.env`.
  */
-export default async function prepareAccount({ ctx, update, setSpinner }) {
+export default async function prepareAccount({ ctx, update, setSpinner, onboarding = null }) {
   const { packageDir, rootDir, apiRootDir, apiDir } = ctx;
   const apiDirRel = path.relative(packageDir, apiDir) || '.';
 
@@ -196,6 +196,9 @@ export default async function prepareAccount({ ctx, update, setSpinner }) {
     ].filter(Boolean));
   }
   debug.log('prepare-account.project', { projectId, reused: !!reusedProject });
+  // `init <token>`: the dashboard's page learns which project this is now,
+  // so the test requests of the step after next show up on it as they land.
+  onboarding?.nameProject({ projectId, setupKey });
 
   setSpinner('');
 

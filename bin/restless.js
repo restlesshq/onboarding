@@ -54,7 +54,7 @@ import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } fro
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
 import { sessionTokenFromArgv, secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
 import {
-  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, claimAtLogin,
+  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin,
 } from '../steps/init-token.js';
 
 // Initialize debug capture FIRST, before anything else writes to stdout -
@@ -1229,7 +1229,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
     ctx,
     update: plan.makeUpdater(1),
     setSpinner,
-    prepareAccountStep: () => prepareAccount({ ctx, update: plan.makeUpdater(1), setSpinner }),
+    prepareAccountStep: () => prepareAccount({ ctx, update: plan.makeUpdater(1), setSpinner, onboarding }),
   });
   debug.log('setup-context-after-install', redactSetupContext(ctx));
 
@@ -1542,7 +1542,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   }
   // In a setup the dashboard started (`init <token>`), each command the agent
   // runs moves the onboarding page along.
-  postProgress(keyRoot, 'Project registered', 50);
+  projectRegistered(keyRoot, result);
   await debug.flushAndExit(0);
 
 } else if (command === 'register') {

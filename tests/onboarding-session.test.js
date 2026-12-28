@@ -410,6 +410,103 @@ describe('posting progress', () => {
   });
 });
 
+describe('naming the project for the page', () => {
+  const projectPosts = (server) => server.calls.filter((c) => c.url.endsWith('/project'));
+
+  it('sends the token, project and setup key once, in the body', async () => {
+    const server = fakeServer();
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    expect(await session.nameProject({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: true, status: 204 });
+    // Asked again for the same project, in the same run: nothing more to say.
+    session.nameProject({ projectId: 'p1', setupKey: 'sk2' });
+    await session.flush();
+
+    expect(projectPosts(server)).toHaveLength(1);
+    expect(projectPosts(server)[0].url).toMatch(/\/api\/onboarding\/session\/project$/);
+    expect(projectPosts(server)[0].url).not.toContain(TOKEN);
+    expect(projectPosts(server)[0].body).toEqual({ token: TOKEN, project_id: 'p1', setup_key: 'sk1' });
+  });
+
+  it('is not held up behind a status post that is still out', async () => {
+    let release;
+    const server = fakeServer(async (url) => {
+      if (url.endsWith('/events')) await new Promise((resolve) => { release = resolve; });
+      return { status: 204 };
+    });
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+    session.status('Installing the SDK', 40);
+    expect(await session.nameProject({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: true, status: 204 });
+    release();
+    await session.flush();
+  });
+
+  it('is waited for on the way out, briefly', async () => {
+    let landed = false;
+    const server = fakeServer(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      landed = true;
+      return { status: 204 };
+    });
+    const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+    session.nameProject({ projectId: 'p1', setupKey: 'sk1' });
+    await session.flush();
+    expect(landed).toBe(true);
+
+    const hung = createSession({ token: TOKEN, fetchImpl: () => new Promise(() => {}) });
+    hung.nameProject({ projectId: 'p1', setupKey: 'sk1' });
+    const started = Date.now();
+    await hung.flush(40);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  for (const [status, error] of [[400, 'invalid'], [401, 'setup_key_invalid'], [404, 'unknown_session'], [409, 'session_used'], [413, 'too_large'], [429, 'rate_limited'], [500, 'failed']]) {
+    it(`changes nothing about the run on ${status} ${error}: posts go on and the claim is still tried`, async () => {
+      const server = fakeServer((url) => {
+        if (url.endsWith('/project')) return { status, json: { error } };
+        if (url.endsWith('/claim')) return { status: 200, json: { claimed: true, project_slug: 'pets' } };
+        return { status: 204 };
+      });
+      const session = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+
+      expect(await session.nameProject({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: false, status });
+      expect(session.dead).toBe(false);
+      expect(session.settled).toBeNull();
+      session.status('Testing your setup', 70);
+      await session.flush();
+      expect(server.events().at(-1)).toMatchObject({ kind: 'status', message: 'Testing your setup' });
+      expect(await session.claim({ projectId: 'p1', setupKey: 'sk1' })).toEqual({ ok: true, slug: 'pets' });
+    });
+  }
+
+  it('never rejects into the run when the server is unreachable', async () => {
+    const session = createSession({ token: TOKEN, fetchImpl: async () => { throw new Error('ECONNRESET'); } });
+    await expect(session.nameProject({ projectId: 'p1', setupKey: 'sk1' })).resolves.toEqual({ ok: false, status: 0 });
+    expect(session.dead).toBe(false);
+  });
+
+  it('is not sent without a setup key, or once the token is dead or the run has ended', async () => {
+    const server = fakeServer();
+    const open = createSession({ token: TOKEN, fetchImpl: server.fetchImpl });
+    // A project that already has an owner comes back with no setup key.
+    open.nameProject({ projectId: 'p1' });
+    open.nameProject({ setupKey: 'sk1' });
+    open.markClaimed();
+    open.nameProject({ projectId: 'p1', setupKey: 'sk1' });
+    await open.flush();
+
+    const gone = fakeServer(() => ({ status: 404, json: { error: 'unknown_session' } }));
+    const dead = createSession({ token: TOKEN, fetchImpl: gone.fetchImpl });
+    await dead.check();
+    dead.nameProject({ projectId: 'p1', setupKey: 'sk1' });
+    await dead.flush();
+
+    expect(projectPosts(server)).toEqual([]);
+    expect(projectPosts(gone)).toEqual([]);
+  });
+});
+
 describe('claiming', () => {
   const sleep = vi.fn(async () => {});
   beforeEach(() => sleep.mockClear());

@@ -87,6 +87,8 @@ describe('init:oas <token>', () => {
       expect(routes()[0]).toBe('events');
       expect(world.posts()[0]).toEqual({ token: TOKEN, kind: 'status', message: 'Started', progress: 1 });
       expect(routes().indexOf('events')).toBeLessThan(routes().indexOf('init'));
+      // It sends no test requests, so the page is never told which project to watch for them.
+      expect(routes()).not.toContain('project');
 
       // Phase changes, in order, in plain words, with progress that only rises.
       const statuses = world.posts('status');

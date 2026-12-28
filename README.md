@@ -333,7 +333,8 @@ npx restless init <token>
 ```
 
 **The full setup**, the same as `npx restless init`, minus the sign-in and the
-claim link.
+claim link. Once the project is registered, the page also shows the test
+requests as they arrive.
 
 Either way, you are done when the command prints this, followed by your
 project's URL:
@@ -393,7 +394,9 @@ open instead. The onboarding page says to look in your terminal for it.
 agent](#running-inside-a-coding-agent)), without the email question and the
 claim link. The token is kept in `~/.restless/` (never in the repo) for the
 playbook's last command, `npx restless login`, which connects the project to
-your account and prints `Your API is in Restless`.
+your account and prints `Your API is in Restless`. On the way, `npx restless key`
+registers the project and tells the page which one it is, so the request
+`npx restless verify` sends shows up there.
 
 # MCP Events
 
@@ -485,6 +488,10 @@ npx restless init:events --type "order.shipped=An order shipped" --broadcast api
    OpenAPI file within the repo. Never code, shell commands, other file paths,
    or keys. If the run fails, the page shows the one-line reason, with any
    path in it removed; the details stay in your terminal.
+ - `init <token>` also tells the onboarding page which project it registered,
+   once, so the page can show your test requests as they arrive. That message
+   is the project's id and its setup key (the temporary one that connecting
+   the project to your account uses), never your `RESTLESS_KEY`.
  - `npx restless feedback` sends only what you typed (the message, any
    `--context`, the email if you gave one) plus the request id, and at a terminal
    it shows you all of that and asks before sending.

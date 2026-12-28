@@ -81,6 +81,8 @@ export async function createWorld() {
   const routes = {
     // 204: the token is live and the post was taken.
     events: () => ({ status: 204 }),
+    // 204: the token now names this project, or already did.
+    project: () => ({ status: 204 }),
     claim: () => ({ status: 200, body: { claimed: true, project_slug: 'pets' } }),
     init: () => ({ status: 201, body: { project_id: 'p1', setup_key: 'sk1' } }),
     oas: () => ({ status: 201, body: {} }),
@@ -94,6 +96,7 @@ export async function createWorld() {
   const routeFor = (url) => {
     if (url === '/api/onboarding/session/events') return 'events';
     if (url === '/api/onboarding/session/claim') return 'claim';
+    if (url === '/api/onboarding/session/project') return 'project';
     if (url === '/api/projects/init') return 'init';
     if (/^\/api\/projects\/[^/]+\/oas$/.test(url)) return 'oas';
     if (/^\/api\/projects\/[^/]+\/settings$/.test(url)) return 'settings';
