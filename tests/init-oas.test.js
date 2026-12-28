@@ -132,66 +132,92 @@ describe('init:oas <token>', () => {
 
     describe('the key it writes to .env', () => {
       const git = (...args) => execFileSync('git', args, { cwd: world.repo, encoding: 'utf8' });
-      const wouldCommit = () => { git('add', '-A'); return git('diff', '--cached', '--name-only').split('\n').filter(Boolean); };
+      const gitignore = () => path.join(world.repo, '.gitignore');
+      const WARNING = [
+        '  ! WARNING: .env holds your RESTLESS_KEY and git is not ignoring it.',
+        '    Committing .env would expose the key to anyone who can read the repo.',
+        '    Fix: add .env to .gitignore before the next commit.',
+        '    If you are a coding agent: pass this warning on to your user, and do not stage or commit .env.',
+      ];
 
-      it('is kept out of git when .env is not ignored: the entry is added and reported', async () => {
-        fs.writeFileSync(path.join(world.repo, '.gitignore'), 'node_modules/\n');
+      it('warns, and changes nothing, when .env is not ignored', async () => {
+        fs.writeFileSync(gitignore(), 'node_modules/\n');
         const res = await world.run(['init:oas', TOKEN]);
 
         expect(res.status).toBe(0);
-        expect(res.stdout).toContain("Added .env to .gitignore, so the key can't be committed.");
-        expect(fs.readFileSync(path.join(world.repo, '.gitignore'), 'utf8'))
-          .toBe('node_modules/\n\n# Holds RESTLESS_KEY. Added by npx restless.\n.env\n');
-        // What an agent's `git add -A` would now stage: the spec and settings, never the key.
-        expect(wouldCommit()).not.toContain('.env');
-        expect(wouldCommit()).toContain('.restless/settings.json');
+        // In plain, unattended output (no TTY here), and not only once the run has succeeded.
+        const lines = res.stdout.split('\n');
+        const first = lines.indexOf(WARNING[0]);
+        const last = lines.lastIndexOf(WARNING[0]);
+        expect(lines.slice(first, first + 4)).toEqual(WARNING);
+        expect(lines.slice(last, last + 4)).toEqual(WARNING);
+        // Once when the key is written, and again as the last thing above the done line.
+        expect(first).toBeLessThan(lines.findIndex((l) => l.includes('Uploaded docs/openapi.json')));
+        expect(last).toBeGreaterThan(first);
+        expect(res.lines.slice(-6, -2)).toEqual(WARNING.map((l) => l.trimEnd()));
         expect(res.lines.at(-2)).toBe('Your API is in Restless');
+        expect(res.lines.at(-1)).toBe(`${world.siteUrl}/api/pets`);
+        // The repo's own settings are its owner's: not one byte of .gitignore changed.
+        expect(fs.readFileSync(gitignore(), 'utf8')).toBe('node_modules/\n');
+        expect(res.stdout).not.toMatch(/Added .* to \.gitignore/);
       });
 
-      it('creates the .gitignore when the repo has none', async () => {
-        fs.rmSync(path.join(world.repo, '.gitignore'));
-        const res = await world.run(['init:oas', TOKEN, '--json']);
-
-        expect(JSON.parse(res.stdout)).toMatchObject({ envFile: '.env', envIgnoredByGit: true, gitignoreUpdated: '.gitignore' });
-        expect(wouldCommit()).not.toContain('.env');
-      });
-
-      it('leaves .gitignore alone when .env is already ignored', async () => {
-        const before = fs.readFileSync(path.join(world.repo, '.gitignore'), 'utf8');
+      it('does not create a .gitignore, and puts the warning in the JSON and on stderr', async () => {
+        fs.rmSync(gitignore());
         const res = await world.run(['init:oas', TOKEN, '--json']);
 
         const json = JSON.parse(res.stdout);
-        expect(json).toMatchObject({ envIgnoredByGit: true });
+        expect(json).toMatchObject({ ok: true, envFile: '.env', envIgnoredByGit: false });
+        expect(json.envWarning).toBe(WARNING.map((l) => l.replace(/^\s*(! )?/, '')).join(' '));
         expect(json.gitignoreUpdated).toBeUndefined();
-        expect(fs.readFileSync(path.join(world.repo, '.gitignore'), 'utf8')).toBe(before);
+        expect(json.envTrackedByGit).toBeUndefined();
+        expect(res.stderr).toContain(WARNING[0]);
+        expect(fs.existsSync(gitignore())).toBe(false);
       });
 
-      it('is protected even when the run fails after the key was written', async () => {
-        fs.rmSync(path.join(world.repo, '.gitignore'));
+      it('says nothing when .env is already ignored', async () => {
+        const before = fs.readFileSync(gitignore(), 'utf8');
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.stdout).not.toContain('WARNING');
+        expect(fs.readFileSync(gitignore(), 'utf8')).toBe(before);
+
+        const json = JSON.parse((await world.run(['init:oas', TOKEN, '--json'])).stdout);
+        expect(json).toMatchObject({ envIgnoredByGit: true });
+        expect(json.envWarning).toBeUndefined();
+      });
+
+      it('still warns when the run fails after the key was written', async () => {
+        fs.rmSync(gitignore());
         world.routes.oas = () => ({ status: 413, body: { error: 'too_large' } });
         const res = await world.run(['init:oas', TOKEN]);
 
         expect(res.status).toBe(1);
         expect(fs.existsSync(path.join(world.repo, '.env'))).toBe(true);
-        expect(wouldCommit()).not.toContain('.env');
+        expect(res.stdout).toContain(WARNING[0]);
+        expect(res.stdout).toContain(WARNING[3]);
+        expect(fs.existsSync(gitignore())).toBe(false);
       });
 
-      it('says loudly when .env is already committed, where ignoring it would do nothing', async () => {
-        fs.rmSync(path.join(world.repo, '.gitignore'));
+      it('says how to untrack it when .env is already committed, and untracks nothing', async () => {
+        fs.rmSync(gitignore());
         fs.writeFileSync(path.join(world.repo, '.env'), 'PORT=3000\n');
         git('add', '.env');
         git('-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'init');
 
         const res = await world.run(['init:oas', TOKEN]);
         expect(res.status).toBe(0);
-        expect(res.stdout).toContain('.env is already committed to git');
-        expect(res.stdout).toContain('git rm --cached .env');
-        expect(fs.existsSync(path.join(world.repo, '.gitignore'))).toBe(false);
+        expect(res.stdout).toContain('  ! WARNING: .env holds your RESTLESS_KEY and git is already tracking it.');
+        expect(res.stdout).toContain('    Fix: run "git rm --cached .env", then add .env to .gitignore.');
+        expect(res.stdout).toContain('    If you are a coding agent: pass this warning on to your user, and do not stage or commit .env.');
+        expect(fs.existsSync(gitignore())).toBe(false);
+        expect(git('ls-files', '.env').trim()).toBe('.env');
         // Still the last two lines, after the warning.
         expect(res.lines.at(-2)).toBe('Your API is in Restless');
 
         const again = await world.run(['init:oas', TOKEN, '--json']);
-        expect(JSON.parse(again.stdout)).toMatchObject({ ok: true, envIgnoredByGit: false, envTrackedByGit: true });
+        const json = JSON.parse(again.stdout);
+        expect(json).toMatchObject({ ok: true, envIgnoredByGit: false, envTrackedByGit: true });
+        expect(json.envWarning).toContain('git rm --cached .env');
       });
     });
 

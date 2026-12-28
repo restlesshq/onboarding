@@ -9,7 +9,8 @@ import { execSync } from 'child_process';
 import { bold, dim, green, red, cyan, yellow, orange, brand, white, muted, ask, askYesNo, startSpinner, singleSelect, actionPicker, typeLine, typeOut, inlineStatus, waitForKey, animateLogoIn, printLogo, suppressInput, clearScreen, setLogoSubtitle, isAbortKey } from '../lib/ui.js';
 import { runAI, loadPrompt, languagePromptVars, setProvider } from '../lib/ai.js';
 import { createPlanManager } from '../lib/runner.js';
-import { resolveProjectDirs, findGitRoot, isGitIgnored } from '../lib/project.js';
+import { resolveProjectDirs, findGitRoot } from '../lib/project.js';
+import { envKeyCheck } from '../lib/env-git.js';
 import { countOperations } from '../lib/oas-parse.js';
 import { readSpecForUpload } from '../lib/oas-bundle.js';
 import { setGitRoot } from '../lib/pathGuard.js';
@@ -1496,10 +1497,11 @@ if (command === '--version' || command === '-v' || command === 'version') {
   const rel = envFile ? path.relative(keyPkgDir, envFile) : null;
   // Whether a naive `git add -A` would stage the key. true = safe, false =
   // it would, null = no git here so the question doesn't apply.
-  const envIgnoredByGit = envFile ? isGitIgnored(envFile, keyRoot) : null;
+  const envGit = envKeyCheck(envFile, keyRoot, rel);
+  const envIgnoredByGit = envGit.ignored;
   if (asJson) {
     const payload = {
-      ok: true, projectId, envFile: rel, envIgnoredByGit,
+      ok: true, projectId, envFile: rel, envIgnoredByGit, ...envGit.json,
       reusedExistingKey: !!existingKey && !replacedStaleKey,
       reusedProject: !!reusedProject,
       ...(recoveredProject && { recoveredProject: true }),
@@ -1533,12 +1535,11 @@ if (command === '--version' || command === '-v' || command === 'version') {
         ? `  ${green('✓')} ${cyan(`npx ${CLI_NAME} login`)} will link this project to ${bold(setupEmail)}.`
         : `  ${yellow('!')} Couldn't record ${bold(setupEmail)}. The claim link from ${cyan(`npx ${CLI_NAME} login`)} still works.`);
     }
-    if (envIgnoredByGit === false) {
-      console.log(`  ${yellow('!')} ${bold(rel)} is ${bold('not')} ignored by git - add it to ${bold('.gitignore')} before you commit.`);
-    }
     console.log('');
     console.log(dim(`  Keep this key out of source control. Restart your server so it picks it up.`));
     console.log('');
+    for (const line of envGit.lines) console.log(line);
+    if (envGit.lines.length) console.log('');
   }
   // In a setup the dashboard started (`init <token>`), each command the agent
   // runs moves the onboarding page along.

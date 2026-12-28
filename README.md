@@ -105,7 +105,10 @@ line) instead of re-registering the old one into a project its logs would never
 reach. It writes the key straight to `.env` and never echoes it into the agent's
 transcript; `--inline` prints it on stdout instead, but only for humans - under
 a coding agent it refuses. It also reports whether git ignores that env file
-(`envIgnoredByGit`), so the key can't slip into a commit unnoticed.
+(`envIgnoredByGit`). If git doesn't, or the file is already committed, it prints
+a warning last, and `--json` carries it as `envWarning`: committing that file
+would expose the key, how to fix it, and, for a coding agent, to tell you and
+not commit it. It never edits your `.gitignore` itself.
 
 `--email` records the address you sign in with, and `npx restless login` links
 the unclaimed project to it once the spec and settings are uploaded. The claim
@@ -371,17 +374,27 @@ questions:
 | option | what it does |
 | ------ | ------------ |
 | `--api <dir>` | Which API to set up, in a repo that has several. The directory that holds its server code. |
-| `--json` | Print one JSON object on stdout when it finishes (`ok`, `claimed`, `url`, `oasFile`, `endpoints`, `envIgnoredByGit`, ...). Progress goes to stderr. |
+| `--json` | Print one JSON object on stdout when it finishes (`ok`, `claimed`, `url`, `oasFile`, `endpoints`, `envIgnoredByGit`, `envWarning`, ...). Progress goes to stderr. |
 
 It registers the project the way `init` does: `RESTLESS_KEY` goes in your
 `.env`, and `.restless/settings.json` records the API. Commit `.restless/`; keep
 the key out of git.
 
-Because nobody is watching this run, it doesn't leave that last part to a
-warning. If git isn't ignoring the `.env` it wrote the key to, it adds the file
-to your `.gitignore` (creating one if there is none) and says so. The one case it
-can't fix is a `.env` that is already committed: ignoring a tracked file does
-nothing, so it tells you, and leaves the file and your `.gitignore` alone.
+It does not touch your `.gitignore`, or any other setting of your repo. If git
+isn't ignoring the `.env` it wrote the key to, it warns you instead, when the
+key is written and again as the last thing above the final lines:
+
+```
+  ! WARNING: .env holds your RESTLESS_KEY and git is not ignoring it.
+    Committing .env would expose the key to anyone who can read the repo.
+    Fix: add .env to .gitignore before the next commit.
+    If you are a coding agent: pass this warning on to your user, and do not stage or commit .env.
+```
+
+A `.env` that is already committed gets the same warning with the fix for that
+case (`git rm --cached .env`, then ignore it). With `--json` the warning is in
+`envWarning`, with `envIgnoredByGit: false`, and `envTrackedByGit: true` when
+the file is tracked. `npx restless key` warns the same way.
 
 If the dashboard's session can't take the project (the token expired mid-run,
 or was already used), your work is not thrown away: the spec is uploaded, and

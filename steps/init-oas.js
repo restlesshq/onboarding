@@ -7,7 +7,7 @@ import { detectAgent, runUnattended } from '../lib/env.js';
 import { setProvider } from '../lib/ai.js';
 import { claudeSignedOut } from '../lib/claude-auth.js';
 import { resolveProjectDirs, findGitRoot } from '../lib/project.js';
-import { keepEnvOutOfGit } from '../lib/env-gitignore.js';
+import { envKeyCheck } from '../lib/env-git.js';
 import { setGitRoot } from '../lib/pathGuard.js';
 import { resolveOwningDir } from '../lib/install-target.js';
 import { apiDirKey } from '../lib/settings.js';
@@ -363,11 +363,19 @@ export async function runInitOas({
     }
     const { apiKey, projectId } = project;
     const writeKeyHash = hashWriteKey(apiKey);
-    // The key is on disk now. Nobody is watching this run, and the agent
-    // driving it may commit whatever git doesn't ignore, so don't leave that
-    // to a warning: ignore the file. Done here, not at the end, so it holds
-    // however the rest of the run goes.
-    const envGit = project.envFile ? keepEnvOutOfGit(project.envFile) : { state: 'no-git' };
+    // The key is on disk now. If git would let that file into a commit, say
+    // so, and only say so: the repo's `.gitignore` is its owner's to edit.
+    // Said here as well as in the summary, so it is printed however the rest
+    // of the run goes.
+    const envRel = project.envFile ? path.relative(packageDir, project.envFile) : null;
+    const envGit = envKeyCheck(project.envFile, rootDir, envRel);
+    const warnAboutEnv = () => {
+      if (!envGit.lines.length) return;
+      console.log('');
+      for (const line of envGit.lines) console.log(line);
+      console.log('');
+    };
+    warnAboutEnv();
     debug.log('init-oas.project', { projectId, reusedKey: project.reusedKey, replacedStaleKey: project.replacedStaleKey });
 
     const alreadyConnected = () => fail('This repo is already connected to a Restless project.', {
@@ -402,17 +410,14 @@ export async function runInitOas({
     // was claimed, so the token is still good for another run.
     if (claim.outcome === 'unstaged') return uploadFailed(claim.error);
 
-    const envRel = project.envFile ? path.relative(packageDir, project.envFile) : null;
-    const envIgnoredByGit = envGit.state === 'no-git' ? null : envGit.state === 'ignored' || envGit.state === 'added';
     const summary = {
       projectId,
       oasFile: api.oasFile,
       endpoints: artifacts.endpoints,
       generated,
       envFile: envRel,
-      envIgnoredByGit,
-      ...(envGit.state === 'added' && { gitignoreUpdated: envGit.gitignore }),
-      ...(envGit.state === 'tracked' && { envTrackedByGit: true }),
+      envIgnoredByGit: envGit.ignored,
+      ...envGit.json,
     };
     debug.log('init-oas.done', { outcome: claim.outcome, endpoints: artifacts.endpoints, generated });
 
@@ -421,16 +426,10 @@ export async function runInitOas({
     if (envRel) {
       console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
     }
-    if (envGit.state === 'added') {
-      console.log(`  ${green('✓')} Added ${bold(envRel)} to ${bold(envGit.gitignore)}, so the key can't be committed.`);
-    } else if (envGit.state === 'tracked') {
-      console.log(`  ${yellow('!')} ${bold(envRel)} is ${bold('already committed to git')}, so your next commit of it would include the key.`);
-      console.log(`    Leave ${bold(envRel)} out of your commits, or stop tracking it: git rm --cached ${envRel}`);
-    } else if (envGit.state === 'unprotected') {
-      console.log(`  ${yellow('!')} ${bold(envRel)} is ${bold('not')} ignored by git. Leave it out of your commits.`);
-    }
     console.log(`  ${dim('Commit the .restless/ folder with your code. Keep the key out of git.')}`);
-    console.log('');
+    // Last thing before the link or the done line, so it is not lost above them.
+    if (envGit.lines.length) warnAboutEnv();
+    else console.log('');
 
     // ── 6b. The session wouldn't take it: fall back to the claim link ──
     // The spec is staged and the setup key is live, so the work isn't thrown
