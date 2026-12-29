@@ -335,6 +335,11 @@ same command with the same arguments; nothing is asked.
  - **It leaves a version you chose alone.** `npx restless@0.12.0` runs 0.12.0.
    A copy installed in your project or globally is not replaced either: it
    prints a one-line note that a newer version exists, and carries on.
+ - **It only runs a copy that came from npm itself.** The new version is
+   started only when npm is set to its own registry
+   (`https://registry.npmjs.org/`) and checks certificates the usual way. A
+   registry set anywhere else, a repo's `.npmrc` included, gets a one-line
+   note that a newer version exists, and the copy you have does the work.
  - **`help` and `version` don't check.**
  - **To turn it off**, set `RESTLESS_SKIP_UPDATE_CHECK=1`.
 

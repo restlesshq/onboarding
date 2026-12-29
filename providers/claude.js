@@ -126,7 +126,7 @@ export default {
     // produced commentary.
     const toolCounts = { Read: 0, Glob: 0, Grep: 0, Bash: 0, Edit: 0, Write: 0, other: 0 };
     const gitRoot = getGitRoot();
-    const guard = makeToolGuard({ gitRoot, cwd, checkouts: listCheckouts(gitRoot) });
+    const guard = makeToolGuard({ gitRoot, cwd, checkouts: listCheckouts(gitRoot), readOnly });
     const editPaths = new Map(); // tool_use id -> absolute path
     const deniedIds = new Set(); // refused by the guard, or failed
     const denied = [];

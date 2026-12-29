@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { execSync, exec } from 'child_process';
+import { execFileSync, execFile } from 'child_process';
 import { promisify } from 'util';
 import { bold, dim, green, red, yellow, cyan, orange, singleSelect, ask, askYesNo, waitForServerOrKey, watchSpinner, planSpinner, terminalPreview } from '../lib/ui.js';
 import { startStep } from '../lib/step-template.js';
@@ -15,8 +15,27 @@ import { loadOas } from '../lib/oas-auth.js';
 import { isInteractive } from '../lib/env.js';
 import { findTestCandidates, buildCurl } from '../lib/test-endpoint.js';
 import { listFiles } from '../lib/grep-sdk.js';
+import { curlArgv } from '../lib/curl-argv.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+/**
+ * Run a curl command line and return its stdout. Never through a shell: the
+ * text holds paths from the spec and may be a `testCurl` saved in the repo's
+ * settings, so it is split into arguments (`curlArgv`) and curl is started
+ * directly. A line that is not a plain curl command is not run at all.
+ */
+export function runCurl(command, options = {}) {
+  const args = curlArgv(command);
+  if (!args) throw new Error('not a plain curl command');
+  return execFileSync('curl', args, { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'], ...options });
+}
+
+async function runCurlAsync(command) {
+  const args = curlArgv(command);
+  if (!args) throw new Error('not a plain curl command');
+  return (await execFileAsync('curl', args, { encoding: 'utf8', timeout: 10000 })).stdout;
+}
 
 // A bare host[:port] like `api.example.com` or `api.example.com:8080` -
 // a token with a dot before the first slash and no scheme. Used to catch
@@ -232,7 +251,10 @@ export default async function testSetup({
   // on every probe. Falls back to a bare GET / if none was saved.
   const settings = loadSettings(rootDir);
   const apiEntry = settings.apis?.find((a) => a.rootDir === (apiRootDir || '.')) || settings.apis?.[0];
-  const savedCurl = apiEntry?.testCurl ? stripAuthPlaceholder(apiEntry.testCurl) : null;
+  // A saved curl is only used when it is a plain curl command (see
+  // `curlArgv`): the settings file is the repo's, and so is what it says.
+  const cleanedCurl = typeof apiEntry?.testCurl === 'string' ? stripAuthPlaceholder(apiEntry.testCurl) : null;
+  const savedCurl = cleanedCurl && curlArgv(cleanedCurl) ? cleanedCurl : null;
 
   // The base URL is mutable - the user can correct a wrong guess mid-flight,
   // so `localBase()` always reflects the current choice. We compose it from
@@ -298,7 +320,7 @@ export default async function testSetup({
     const cmd = buildProbeCurl();
     if (!curlTargetIsLocal(cmd)) return { state: 'unreachable' };
     try {
-      const raw = execSync(cmd, { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+      const raw = runCurl(cmd);
       const { headers } = splitCurlIncludeOutput(raw);
       const diag = diagnoseFromHeaders(headers);
       return { state: diag.state, status: parseStatus(raw), requestId: diag.requestId };
@@ -402,7 +424,7 @@ export default async function testSetup({
         if (interactive) { row.state = 'running'; draw(); await new Promise((r) => setTimeout(r, 250)); }
         let raw = null;
         try {
-          raw = (await execAsync(row.curl, { encoding: 'utf8', timeout: 10000 })).stdout;
+          raw = await runCurlAsync(row.curl);
         } catch (err) {
           // curl exits non-zero on a transport failure (connection refused,
           // timeout). An HTTP error status is still exit 0, so anything we get

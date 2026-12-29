@@ -105,7 +105,8 @@ describe('step 4: one harmless request', () => {
     const fetchImpl = vi.fn(async () => ({ status: 200, body: { cancel } }));
     await answers('https://api.widgetco.dev/v1', { fetchImpl, lookup: publicLookup });
     const [url, init] = fetchImpl.mock.calls[0];
-    expect(url).toBe('https://api.widgetco.dev/v1');
+    // The origin only: see tests/model-read-boundary.test.js.
+    expect(url).toBe('https://api.widgetco.dev/');
     expect(init).toMatchObject({ method: 'GET', redirect: 'manual' });
     expect(init.body).toBeUndefined();
     expect(Object.keys(init.headers).sort()).toEqual(['accept', 'user-agent']);
