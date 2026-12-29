@@ -306,7 +306,9 @@ async function afterAdd(target, result, { say, interactive }) {
 function sayOutcome(target, result, { say }) {
   if (result.status === 'configured') {
     const e = result.existing || target.existing;
-    say(`  ${green('✓')} ${target.label} already has the Restless MCP server (as ${bold(e.name || 'another entry')}, in ${e.file}). Nothing changed.`);
+    // No name for an entry in a repo file (see `planFor`): the file says where.
+    const where = e.name ? `as ${bold(e.name)}, in ${e.file}` : `a server in ${e.file}`;
+    say(`  ${green('✓')} ${target.label} already has the Restless MCP server (${where}). Nothing changed.`);
   } else if (result.status === 'name-taken') {
     say(`  ${yellow('!')} ${target.label} already has a server named ${bold(MCP_NAME)}, and it points somewhere else.`);
     say(`    Nothing changed: an entry that is already there is never replaced.`);

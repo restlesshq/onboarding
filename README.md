@@ -661,7 +661,10 @@ out, so the question says so before you answer.
 
 **Already have it?** The command looks for the server by URL, under any name,
 and does nothing if it finds it. It never replaces an entry that is already
-there, including one called `restless-admin` that points somewhere else.
+there, including one called `restless-admin` that points somewhere else. It
+tells you which file the entry is in. It shows the entry's name only when that
+file is your own settings: a name from a file in the repo (`.mcp.json`,
+`.cursor/mcp.json`) is not printed.
 
 **For Claude Code, every project or just this one?** A yes adds it for every
 project on your machine (`--scope user`). Claude Code's own default keeps a
