@@ -126,6 +126,26 @@ describe('the file a spec is read from', () => {
     expect(readSpecForUpload(path.join(outside, 'config.json'), 'config.json', { named: true }).error).toContain('is not an OpenAPI document');
   });
 
+  it('is not in a dot-folder, and neither is anything a $ref names (.restless/ is ours)', () => {
+    const ROOT = { openapi: '3.0.3', info: { title: 'Pets', version: '1' }, paths: {} };
+    write('.tool/creds.json', { aws: { secret: CANARY } });
+    write('.tool/openapi.json', { ...ROOT, 'x-secret': CANARY });
+    write('docs/.private/part.yaml', `secret: ${CANARY}\n`);
+    write('a.json', { ...ROOT, components: { schemas: { A: { $ref: '.tool/creds.json' } } } });
+    write('b.json', { ...ROOT, components: { schemas: { A: { $ref: 'docs/.private/part.yaml' } } } });
+    for (const rel of ['a.json', 'b.json']) {
+      const res = read(rel);
+      expect(res, rel).toMatchObject({ ok: false, refused: true });
+      expect(res.error, rel).toContain('which is in a folder whose name starts with a dot');
+      expect(JSON.stringify(res), rel).not.toContain(CANARY);
+    }
+    refused('.tool/openapi.json', 'is in a folder whose name starts with a dot');
+    // Ours: a spec under .restless/, and the parts it is split into.
+    write('.restless/parts/a.json', { type: 'object' });
+    write('.restless/openapi.json', { ...ROOT, components: { schemas: { A: { $ref: 'parts/a.json' } } } });
+    expect(read('.restless/openapi.json')).toMatchObject({ ok: true, bundled: true });
+  });
+
   // The git-ignore rule needs git's answer. No answer is not "not ignored".
   describe('when git gives no answer', () => {
     const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'protocol.file.allow=always', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe' });
