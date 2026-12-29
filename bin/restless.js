@@ -183,6 +183,7 @@ function _surfaceFatal(err) {
   const message = err?.message ? String(err.message) : String(err);
   const stack = err?.stack ? String(err.stack).split('\n').slice(0, 4) : [];
   try {
+    if (err?.code === 'EOUTSIDEROOT') fatalError(message);
     fatalError(`Unexpected error: ${message}`, stack);
   } catch (e) {
     // fatalError throws FatalExit by design - swallow so the handler

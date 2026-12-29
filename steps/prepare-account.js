@@ -3,7 +3,7 @@ import path from 'path';
 import { bold, dim, green, red, yellow, cyan, ask, askYesNo, singleSelect, waitForKey } from '../lib/ui.js';
 import { SITE_URL } from '../lib/config.js';
 import { fatalError } from '../lib/errors.js';
-import { safeWriteFileSync, safeAppendFileSync } from '../lib/pathGuard.js';
+import { safeWriteFileSync, safeAppendFileSync, isRealInside } from '../lib/pathGuard.js';
 import { generateWriteKey, ensureProject } from '../lib/project-init.js';
 import * as debug from '../lib/debug.js';
 
@@ -36,6 +36,11 @@ export function findExistingEnvFile(apiDir, rootDir = apiDir) {
     for (const name of ['.env', '.env.local']) {
       const p = path.join(dir, name);
       try {
+        // A link is only followed when it stays in the repo: `.env.local ->
+        // ~/.zshrc` would have the key appended to a file that is not ours.
+        // One that leaves is passed over here, and a write through it is
+        // refused by the path guard.
+        if (fs.lstatSync(p).isSymbolicLink() && !isRealInside(p, top)) continue;
         if (fs.statSync(p).isFile()) return p;
       } catch {}
     }
