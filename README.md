@@ -638,10 +638,11 @@ first, done lines and all, and is complete without it. Then, once:
 
 - **`npx restless init`, at a terminal.** After setup is finished, and after
   its last lines, it asks the same question, about the agent that did the
-  setup. If you say no, that is remembered in `~/.restless/config.json` and
-  `init` doesn't ask again on this machine. `npx restless mcp` still works
-  whenever you want it. It doesn't ask if the server is already there, or if
-  setup didn't finish.
+  setup. If you say no, that is remembered in `~/.restless/config.json`, it
+  tells you so, and from then on nothing on this machine brings the server up
+  again: `init` doesn't ask, and the lines and the `mcp` field described below
+  are left out. `npx restless mcp` still works whenever you want it. It
+  doesn't ask if the server is already there, or if setup didn't finish.
 - **Inside a coding agent.** The CLI can't ask you anything there, so it never
   adds the server. After the done lines, `npx restless login` and `npx restless
   init:oas` print two more lines, on stderr, naming it as an optional next

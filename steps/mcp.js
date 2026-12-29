@@ -4,9 +4,10 @@ import { CLI_NAME } from '../lib/config.js';
 import { isInteractive, isAgent, detectAgent } from '../lib/env.js';
 import { readFlag } from '../lib/args.js';
 import { spawnSpec } from '../lib/portable-exec.js';
-import { loadConfig, updateConfig } from '../lib/user-config.js';
+import { updateConfig, configPath } from '../lib/user-config.js';
 import {
   MCP_URL, MCP_NAME, MCP_AGENTS, CLAUDE_SCOPES, WHAT_IT_DOES, accessLines, planFor, detectedAgents,
+  mcpDeclined, tilde,
 } from '../lib/mcp.js';
 import * as debug from '../lib/debug.js';
 
@@ -28,8 +29,9 @@ import * as debug from '../lib/debug.js';
  *     name, and never replaced under ours.
  *   - It is never a setup step. Setup finishes first, done lines and all,
  *     and is a complete success without it. `init` then asks once, and a No
- *     is remembered for this machine so it is not asked again. A coding
- *     agent is told about it as a possible next step, after the done lines.
+ *     is remembered for this machine: it is not asked again, and not
+ *     mentioned again. A coding agent is told about it as a possible next
+ *     step, after the done lines.
  *
  * WHY `--scope user` FOR CLAUDE CODE. Its default, `local`, keeps the entry to
  * one project directory, which sounds like the smaller change. But the server
@@ -73,9 +75,11 @@ export function mcpUsage(cli = CLI_NAME) {
 /**
  * The field a `--json` result carries so a coding agent learns the command
  * exists. It names the command without `--yes` on purpose: run as printed, by
- * an agent, it changes nothing and lists what it would do.
+ * an agent, it changes nothing and lists what it would do. Left out on a
+ * machine that has answered No.
  */
 export function mcpJsonHint(cli = CLI_NAME) {
+  if (mcpDeclined()) return {};
   return {
     mcp: {
       command: `npx ${cli} ${COMMAND}`,
@@ -107,12 +111,12 @@ export function mcpNextStepLines({ cli = CLI_NAME, forAgent = true } = {}) {
  * to be asked. On stderr: the done line and the project's URL stay the last
  * two lines of stdout, which is what a coding agent is told to look for.
  *
- * Silent in CI, where there is no coding agent to add it to, and when the
- * agent running this already has the server.
+ * Silent in CI, where there is no coding agent to add it to, when the agent
+ * running this already has the server, and on a machine that has answered No.
  */
 export function mcpNextStep({ cwd = process.cwd(), env = process.env } = {}) {
   try {
-    if (env.CI) return false;
+    if (env.CI || mcpDeclined()) return false;
     const agent = detectAgent();
     if ((agent === 'claude' || agent === 'codex') && planFor(agent, { cwd, env }).status === 'configured') return false;
     const forAgent = isAgent() || !process.stdout.isTTY;
@@ -454,17 +458,19 @@ export async function offerMcp({ agent, account, cwd = process.cwd(), env = proc
       if (isAgent()) mcpNextStep({ cwd, env });
       return outcome;
     }
-    if (loadConfig().mcp?.declined) return outcome;
+    if (mcpDeclined()) return outcome;
     const target = planFor(agent, { cwd, env });
     if (target.status !== 'ready') return outcome;
 
     const say = (line = '') => console.log(line);
     for (const line of disclosure(target)) say(line);
     if (!(await askYesNo(QUESTION, { defaultValue: false }))) {
-      // A No is an answer, not a "not yet": it is kept, and `init` on this
-      // machine doesn't ask again. Said once, with the way to change it.
-      updateConfig({ mcp: { declined: true } });
-      say(`  ${dim(`Not added, and we won't ask again. If you want it later: npx ${CLI_NAME} ${COMMAND}`)}`);
+      // A No is an answer, not a "not yet": it is kept, and nothing on this
+      // machine brings it up again. Said once, with the file it is noted in
+      // and the way to change it. If the note couldn't be written, no promise.
+      const kept = updateConfig({ mcp: { declined: true } });
+      const later = `If you want it later: npx ${CLI_NAME} ${COMMAND}`;
+      say(`  ${dim(kept ? `Not added, and we won't ask again (noted in ${tilde(configPath())}). ${later}` : `Not added. ${later}`)}`);
       outcome = 'declined';
       return outcome;
     }

@@ -560,7 +560,7 @@ describe('the Restless MCP server', () => {
       installCodex();
       const first = await offer('claude', { answers: ['\r'] });
       expect(first.asked).toBe(1);
-      expect(first.stdout).toContain("Not added, and we won't ask again. If you want it later: npx restless mcp");
+      expect(first.stdout).toContain("Not added, and we won't ask again (noted in ~/.restless/config.json). If you want it later: npx restless mcp");
       expect(first.stdout).toContain('OUTCOME declined');
       expect(calls('claude')).toEqual([]);
       expect(userConfig().mcp).toEqual({ declined: true });
@@ -575,6 +575,25 @@ describe('the Restless MCP server', () => {
       expect(calls('codex')).toEqual([]);
       // The command itself still works for someone who changes their mind.
       expect((await atTerminal(['mcp', '--agent', 'claude'], { answers: ['y', 'n'] })).stdout).toContain('✓ Added to Claude Code.');
+    });
+
+    it('does not name the next step to a coding agent after a No', async () => {
+      installClaude();
+      await offer('claude', { answers: ['n'] });
+      // The next-step lines a coding agent would be told to pass on.
+      const told = await offer('claude', { env: { RESTLESS_INTERACTIVE: '', CLAUDECODE: '1' } });
+      expect(told.stderr.trim()).toBe('');
+      expect(calls('claude')).toEqual([]);
+    });
+
+    it('promises nothing when the No could not be noted', async () => {
+      installClaude();
+      // A file where the config directory should be: the note can't be written.
+      fs.writeFileSync(path.join(world.home, '.restless'), '');
+      const res = await offer('claude', { answers: ['n'] });
+      expect(res.stdout).toContain('Not added. If you want it later: npx restless mcp');
+      expect(res.stdout).not.toContain("won't ask again");
+      expect(calls('claude')).toEqual([]);
     });
 
     it('keeps the telemetry choice when it remembers a No', async () => {
@@ -715,6 +734,16 @@ describe('the Restless MCP server', () => {
       expect(res.stdout).not.toContain('MCP server');
     });
 
+    it('leaves it out on a machine that has answered No', async () => {
+      installClaude();
+      const dir = path.join(world.home, '.restless');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ version: 1, mcp: { declined: true } }));
+      const res = await agent(['init'], { CLAUDECODE: '1', RESTLESS_CONFIG_DIR: dir });
+      expect(res.stdout).toContain('## Step 4');
+      expect(res.stdout).not.toContain('MCP server');
+    });
+
     it('has an agent it cannot name list what would change before anything is added', async () => {
       const res = await agent(['init']);
       const text = section(res.stdout);
@@ -816,6 +845,29 @@ describe('the Restless MCP server', () => {
       const failed = await world.run(['init:oas', TOKEN]);
       expect(failed.status).toBe(1);
       expect(failed.stdout + failed.stderr).not.toMatch(/mcp/i);
+    });
+
+    it('says nothing about it, as text or as --json, on a machine that has answered No', async () => {
+      const dir = path.join(world.home, '.restless');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ version: 1, mcp: { declined: true } }));
+      const env = { RESTLESS_CONFIG_DIR: dir };
+
+      const json = await world.run(['init:oas', TOKEN, '--json'], { env });
+      expect(JSON.parse(json.stdout)).toMatchObject({ ok: true, claimed: true });
+      expect(JSON.parse(json.stdout).mcp).toBeUndefined();
+      expect(json.stdout + json.stderr).not.toMatch(/mcp/i);
+    });
+
+    it('says nothing after the done lines on a machine that has answered No', async () => {
+      const dir = path.join(world.home, '.restless');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ version: 1, mcp: { declined: true } }));
+
+      const res = await world.run(['init:oas', TOKEN], { env: { RESTLESS_CONFIG_DIR: dir } });
+      expect(res.status).toBe(0);
+      expect(res.lines.at(-2)).toBe('Your API is in Restless');
+      expect(res.stdout + res.stderr).not.toMatch(/mcp/i);
     });
 
     it('names it as a field with --json, with stdout still one document and no extra lines', async () => {
