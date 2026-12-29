@@ -36,7 +36,7 @@ import { normalizeLanguage } from '../lib/sdk-writers/languages.js';
 import { detectStack, docsRepoMessage, noCodeMessage, stackCheckDisabled, unsupportedStackMessage } from '../lib/detect-stack.js';
 import { resolveOwningDir } from '../lib/install-target.js';
 import { apiDirKey, loadSettings, saveSettings, upsertApi, usablePrefix, formatRequestId, stripRequestIdPrefix } from '../lib/settings.js';
-import { findExistingEnvFile, existingRestlessKey, replaceRestlessKey, NEW_ENV_FILE } from '../steps/prepare-account.js';
+import { envFileForKey, existingRestlessKey, replaceRestlessKey, NEW_ENV_FILE } from '../steps/prepare-account.js';
 import { generateWriteKey, ensureProject, hashWriteKey, loadProjectCreds, pollForLandedLog, rememberSetupEmail, saveSetupEmail, stageForClaim } from '../lib/project-init.js';
 import { normalizeBaseUrl, parseStatus, describeDiagnosis, diagnoseFromHeaders, splitCurlIncludeOutput, fixContext } from '../lib/test-diagnosis.js';
 import { checkOasServers, isPlausibleBaseUrl } from '../lib/base-url.js';
@@ -1458,7 +1458,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // Reuse a key that's already on disk rather than minting a second one for
   // the same project - a re-run that swaps the key underneath a running
   // server sends its logs to a project nobody is looking at.
-  const existingEnvFile = findExistingEnvFile(apiDir, keyRoot);
+  const existingEnvFile = envFileForKey(apiDir, keyRoot);
   const existingKey = existingEnvFile ? existingRestlessKey(existingEnvFile) : null;
   let apiKey = existingKey || generateWriteKey();
 

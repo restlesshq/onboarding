@@ -395,6 +395,8 @@ export async function runInitOas({
     try {
       project = await provisionProjectKey({ rootDir, apiRootDir, apiDir, agent: provider.id, fetchImpl });
     } catch (err) {
+      // A refusal to write (a linked `.env`) is not a failed registration: nothing was sent.
+      if (err?.code === 'EOUTSIDEROOT') throw err;
       return fail(`Couldn't register this project with ${SITE_URL}.`, {
         code: 'network-unreachable',
         details: [err?.message || String(err)],

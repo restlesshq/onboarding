@@ -3,7 +3,7 @@ import path from 'path';
 import { bold, dim, green, red, yellow, cyan, ask, askYesNo, singleSelect, waitForKey } from '../lib/ui.js';
 import { SITE_URL } from '../lib/config.js';
 import { fatalError } from '../lib/errors.js';
-import { safeWriteFileSync, safeAppendFileSync, isRealInside } from '../lib/pathGuard.js';
+import { safeWriteFileSync, safeAppendFileSync } from '../lib/pathGuard.js';
 import { generateWriteKey, ensureProject } from '../lib/project-init.js';
 import * as debug from '../lib/debug.js';
 
@@ -36,11 +36,10 @@ export function findExistingEnvFile(apiDir, rootDir = apiDir) {
     for (const name of ['.env', '.env.local']) {
       const p = path.join(dir, name);
       try {
-        // A link is only followed when it stays in the repo: `.env.local ->
-        // ~/.zshrc` would have the key appended to a file that is not ours.
-        // One that leaves is passed over here, and a write through it is
-        // refused by the path guard.
-        if (fs.lstatSync(p).isSymbolicLink() && !isRealInside(p, top)) continue;
+        // A link is never taken as the env file: `.env.local -> ~/.zshrc`
+        // or `.env -> package.json` would have the key appended to a file
+        // that is not an env file, in the repo or out of it.
+        if (fs.lstatSync(p).isSymbolicLink()) continue;
         if (fs.statSync(p).isFile()) return p;
       } catch {}
     }
@@ -52,6 +51,26 @@ export function findExistingEnvFile(apiDir, rootDir = apiDir) {
     dir = parent;
   }
   return null;
+}
+
+/**
+ * The env file a key will go to, checked before anything is registered: the
+ * existing file (`findExistingEnvFile`), or null when a new `.env` will be
+ * made next to the API code. When that new `.env` would be written through a
+ * link, this throws: found after registering, it left a project nobody had
+ * the key to.
+ */
+export function envFileForKey(apiDir, rootDir = apiDir) {
+  const existing = findExistingEnvFile(apiDir, rootDir);
+  if (existing) return existing;
+  const target = path.join(apiDir, '.env');
+  let link = false;
+  try { link = fs.lstatSync(target).isSymbolicLink(); } catch {}
+  if (!link) return null;
+  const err = new Error(`${path.relative(path.resolve(rootDir), target) || '.env'} is a link, and Restless does not write a key through a link. Make it a real file, or remove it, and run this again. Nothing was registered and nothing was written.`);
+  // Printed as it is, like every refusal to leave the repo (see bin's `_surfaceFatal`).
+  err.code = 'EOUTSIDEROOT';
+  throw err;
 }
 
 /**
@@ -107,7 +126,7 @@ export function replaceRestlessKey(envPath, newKey) {
  * reusedKey, replacedStaleKey, claimed }`. Throws when registration fails.
  */
 export async function provisionProjectKey({ rootDir, apiRootDir, apiDir, agent, source, fetchImpl = fetch }) {
-  const existingEnvFile = findExistingEnvFile(apiDir, rootDir);
+  const existingEnvFile = envFileForKey(apiDir, rootDir);
   const existingKey = existingEnvFile ? existingRestlessKey(existingEnvFile) : null;
   let apiKey = existingKey || generateWriteKey();
   let replacedStaleKey = false;
@@ -168,7 +187,7 @@ export default async function prepareAccount({ ctx, update, setSpinner, onboardi
   // root (a monorepo usually keeps its .env at the root, not in
   // packages/<api>). Reuse it if found; otherwise create one next to the API
   // code. Bounded at rootDir so we never touch env files outside the repo.
-  const existingEnvFile = findExistingEnvFile(apiDir, rootDir);
+  const existingEnvFile = envFileForKey(apiDir, rootDir);
   let envFile = existingEnvFile || path.join(apiDir, '.env');
   let envRelative = path.relative(packageDir, envFile);
 
