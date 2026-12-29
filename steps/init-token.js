@@ -14,6 +14,7 @@ import {
 } from '../lib/onboarding-session.js';
 import { mcpJsonHint, mcpNextStep } from './mcp.js';
 import * as debug from '../lib/debug.js';
+import { GIT_SAFE } from '../lib/git-safe.js';
 
 /**
  * `restless init <token>`: what the entry point needs to run the full setup
@@ -41,7 +42,7 @@ export const ACCOUNT_CHECK_FAILED = "Couldn't check which Restless account this 
 /** The domain of `git config user.email` here, or null. Read locally and never sent anywhere. */
 export function gitEmailDomain(cwd = process.cwd()) {
   try {
-    const email = execFileSync('git', ['config', 'user.email'], {
+    const email = execFileSync('git', [...GIT_SAFE, 'config', 'user.email'], {
       cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000,
     });
     return labelDomain(email.trim());

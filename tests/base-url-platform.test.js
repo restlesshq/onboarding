@@ -218,7 +218,7 @@ describe('lookupPlatforms', () => {
   describe('Render', () => {
     it('reads the web services built from this repo, and no other', async () => {
       const m = machine(['render', 'git'], {
-        'git remote -v': REMOTES,
+        'git -c core.fsmonitor=false remote -v': REMOTES,
         'render services -o json': [
           { service: { name: 'pets-api', type: 'web_service', repo: 'https://github.com/widgetco/pets', branch: 'main', serviceDetails: { url: 'https://pets-api-x1y2.onrender.com' } } },
           { service: { name: 'pets-jobs', type: 'background_worker', repo: 'https://github.com/widgetco/pets' } },
@@ -227,13 +227,13 @@ describe('lookupPlatforms', () => {
         ],
       });
       expect(pairs(await look(m))).toEqual([['Render', 'https://pets-api-x1y2.onrender.com', 80]]);
-      expect(m.ran).toEqual(['git remote -v', 'render services -o json']);
+      expect(m.ran).toEqual(['git -c core.fsmonitor=false remote -v', 'render services -o json']);
     });
 
     it('runs nothing when the checkout has no remote to match a service against', async () => {
-      const m = machine(['render', 'git'], { 'git remote -v': '' });
+      const m = machine(['render', 'git'], { 'git -c core.fsmonitor=false remote -v': '' });
       expect(pairs(await look(m))).toEqual([]);
-      expect(m.ran).toEqual(['git remote -v']);
+      expect(m.ran).toEqual(['git -c core.fsmonitor=false remote -v']);
     });
   });
 
@@ -275,34 +275,34 @@ describe('lookupPlatforms', () => {
 
     it('checks who is signed in first, then reads the domains of the app the remote names', async () => {
       const m = machine(['heroku', 'git'], {
-        'git remote -v': remotes,
+        'git -c core.fsmonitor=false remote -v': remotes,
         'heroku auth:whoami': 'someone@widgetco.dev',
         'heroku domains -a pets-prod --json': [{ hostname: 'pets-prod-abc.herokuapp.com', kind: 'heroku' }, { hostname: 'api.widgetco.dev', kind: 'custom' }, { hostname: '*.widgetco.dev', kind: 'custom' }],
       });
       const res = await look(m);
       expect(pairs(res)).toEqual([['Heroku', 'pets-prod-abc.herokuapp.com', 80], ['Heroku', 'api.widgetco.dev', 95]]);
-      expect(m.ran).toEqual(['git remote -v', 'heroku auth:whoami', 'heroku domains -a pets-prod --json']);
+      expect(m.ran).toEqual(['git -c core.fsmonitor=false remote -v', 'heroku auth:whoami', 'heroku domains -a pets-prod --json']);
       // The account the CLI is signed in as is not kept.
       expect(JSON.stringify(res)).not.toContain('someone@');
     });
 
     it('stops at `auth:whoami` when signed out: no other command gets the chance to open a login', async () => {
-      const m = machine(['heroku', 'git'], { 'git remote -v': remotes });
+      const m = machine(['heroku', 'git'], { 'git -c core.fsmonitor=false remote -v': remotes });
       expect(pairs(await look(m))).toEqual([]);
-      expect(m.ran).toEqual(['git remote -v', 'heroku auth:whoami']);
+      expect(m.ran).toEqual(['git -c core.fsmonitor=false remote -v', 'heroku auth:whoami']);
     });
 
     it('runs nothing when no remote points at Heroku', async () => {
-      const m = machine(['heroku', 'git'], { 'git remote -v': REMOTES, 'heroku auth:whoami': 'x' });
+      const m = machine(['heroku', 'git'], { 'git -c core.fsmonitor=false remote -v': REMOTES, 'heroku auth:whoami': 'x' });
       expect(pairs(await look(m))).toEqual([]);
-      expect(m.ran).toEqual(['git remote -v']);
+      expect(m.ran).toEqual(['git -c core.fsmonitor=false remote -v']);
     });
   });
 
   describe('GitHub', () => {
     it("reads the repo's homepage and where its latest production deployment went", async () => {
       const m = machine(['gh', 'git'], {
-        'git remote -v': REMOTES,
+        'git -c core.fsmonitor=false remote -v': REMOTES,
         'gh repo view widgetco/pets --json homepageUrl': { homepageUrl: 'https://widgetco.dev' },
         'gh api repos/widgetco/pets/deployments?per_page=30': [{ id: 7, environment: 'Preview' }, { id: 5, environment: 'production' }],
         'gh api repos/widgetco/pets/deployments/5/statuses?per_page=5': [{ state: 'in_progress', environment_url: '' }, { state: 'success', environment_url: 'https://api.widgetco.dev' }],
@@ -315,7 +315,7 @@ describe('lookupPlatforms', () => {
 
     it("drops a deployment's own one-off address, which is a build and not the project", async () => {
       const m = machine(['gh', 'git'], {
-        'git remote -v': REMOTES,
+        'git -c core.fsmonitor=false remote -v': REMOTES,
         'gh repo view widgetco/pets --json homepageUrl': { homepageUrl: '' },
         'gh api repos/widgetco/pets/deployments?per_page=30': [{ id: 5, environment: 'Production' }],
         'gh api repos/widgetco/pets/deployments/5/statuses?per_page=5': [{ state: 'success', environment_url: 'https://pets-9x8y7z6w5-widgetco.vercel.app' }],
@@ -324,9 +324,9 @@ describe('lookupPlatforms', () => {
     });
 
     it('runs nothing for a repo that is not on GitHub', async () => {
-      const m = machine(['gh', 'git'], { 'git remote -v': 'origin\tgit@gitlab.com:widgetco/pets.git (fetch)\n' });
+      const m = machine(['gh', 'git'], { 'git -c core.fsmonitor=false remote -v': 'origin\tgit@gitlab.com:widgetco/pets.git (fetch)\n' });
       expect(pairs(await look(m))).toEqual([]);
-      expect(m.ran).toEqual(['git remote -v']);
+      expect(m.ran).toEqual(['git -c core.fsmonitor=false remote -v']);
     });
   });
 

@@ -1584,8 +1584,8 @@ if (command === '--version' || command === '-v' || command === 'version') {
   try {
     oasText = fs.readFileSync(oasAbs, 'utf8');
     oasDoc = JSON.parse(oasText);
-  } catch (err) {
-    console.log(red(`\n  ✗ ${oasFlag} is not valid JSON: ${err.message}\n`));
+  } catch {
+    console.log(red(`\n  ✗ ${oasFlag} is not valid JSON.\n`));
     console.log(dim('  Fix the spec and re-run - the SDK and the dashboard both parse this file.\n'));
     debug.reportAfterRetry();
     await debug.flushAndExit(1);
