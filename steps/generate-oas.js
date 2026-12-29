@@ -21,7 +21,7 @@ import { combineSpecFiles, combinableSpecs, describeRenames, summarizeSpecList }
 import { readSpecForUpload } from '../lib/oas-bundle.js';
 import { loadOas } from '../lib/oas-auth.js';
 import { findTestCandidates, buildCurl } from '../lib/test-endpoint.js';
-import { safeWriteFileSync, safeMkdirSync } from '../lib/pathGuard.js';
+import { safeWriteFileSync, safeMkdirSync, assertModelMayWrite } from '../lib/pathGuard.js';
 import { isInteractive } from '../lib/env.js';
 import { CLI_NAME } from '../lib/config.js';
 import {
@@ -378,6 +378,7 @@ async function ensurePathCoverage({ apiDir, oasFullPath, packageDir, setSpinner 
     const missingList = missing
       .map((m) => `- ${m.methods.join(', ')} ${m.path}  (${m.file})`)
       .join('\n');
+    assertModelMayWrite(oasFullPath);
     await runAI(loadPrompt('fill-oas-paths', { oasFile: oasFullPath, missingList }), packageDir, {
       setSpinner,
       label: 'fill-oas-paths',
@@ -1398,6 +1399,9 @@ export async function generateOasWithAi({
   // project root," which sometimes meant the monorepo above the user's
   // actual package.
   const oasFullPath = path.resolve(rootDir, oasFile);
+  // The model is handed this path to write to (and the parts folder beside it).
+  assertModelMayWrite(oasFullPath);
+  assertModelMayWrite(path.join(path.dirname(oasFullPath), PARTS_DIRNAME));
   const apiDir = path.resolve(packageDir, apiRootDir || '.');
   const endpointChecklist = buildEndpointChecklist(apiDir);
 
