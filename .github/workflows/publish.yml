@@ -54,6 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      node: ${{ steps.node.outputs.version }}
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +69,13 @@ jobs:
           # No cache in a release build: a cache is a way in for old or
           # tampered files.
           package-manager-cache: false
+
+      # `24` means the newest 24.x, which can change from one day to the next.
+      # The `publish` job installs the exact version noted here, so both jobs
+      # pack with the same Node even if an approval takes days.
+      - name: Note the exact Node version
+        id: node
+        run: echo "version=$(node -p process.versions.node)" >> "$GITHUB_OUTPUT"
 
       - name: Check the tag is v + the version in package.json
         env:
@@ -192,14 +200,15 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Keep this the same as in `verify`, or the two tarballs will differ.
-          node-version: 24
+          # The exact Node that `verify` used. The bytes of the tarball depend
+          # on the zlib inside Node, so the two jobs must not differ.
+          node-version: ${{ needs.verify.outputs.node }}
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
       # npm says trusted publishing needs npm 11.5.1 or newer on Node 22.14.0
       # or newer. Node 24 comes with a newer npm than that. This check is here
-      # so a later change of Node version fails with a clear message.
+      # so a wrong or missing Node version fails with a clear message.
       - name: Check npm is new enough for trusted publishing
         run: |
           need=11.5.1
