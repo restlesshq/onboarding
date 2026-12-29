@@ -62,6 +62,14 @@ external refs is uploaded exactly as written. If a ref points at a file that
 isn't there, setup says which one when you pick the spec, rather than uploading
 a spec with holes in it.
 
+The spec file, and every file a `$ref` names, has to be a `.yaml`, `.yml` or
+`.json` file inside your repo that git does not ignore, not a dotfile and not
+in a dot-folder (`.restless/` is the exception), and the spec itself has to
+have `openapi` or `swagger` at the top. Anything else is refused by name and
+nothing is uploaded. If your real spec is git-ignored on purpose (a generated
+file, say), take it out of `.gitignore`, or copy it to a path git does not
+ignore and run `npx restless update --oas <that file>`.
+
 # One API, several spec files
 
 A Restless project is one API with one spec. If yours is split across several
@@ -524,6 +532,11 @@ afterwards. It looks in this order, strongest evidence first:
     has no `.vercel/` or `.netlify/` of its own, the main checkout's link is
     read.
  4. **One request** to each of the best few, to see that something answers.
+    It goes to the address's root only, and only for an address that came from
+    your hosting platform or from a file git tracks with no uncommitted change.
+    An address from a new or edited file is not looked up: it is shown as a
+    guess and never recorded on its own. (Commit the file and run it again, or
+    pass the address in with `--base-url`.)
  5. **Your coding agent reads the repo for it**, when the steps above leave it
     unsettled and nobody is there to ask (`init:oas`). An address it reports
     counts only if a file in your repo has that hostname written in it.
