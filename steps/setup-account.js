@@ -9,7 +9,7 @@ import { isInteractive } from '../lib/env.js';
 import { hashWriteKey, stageForClaim } from '../lib/project-init.js';
 import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { claimWithSession } from '../lib/context-auth.js';
-import { claimThroughSession, fallbackReason, OWNED_LINE } from '../lib/onboarding-session.js';
+import { claimThroughSession, fallbackReason, OWNED_LINE, ONBOARDING_URL } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
 
 function openBrowser(url) {
@@ -114,6 +114,19 @@ function claimedLines({ email, slug }) {
   ];
 }
 
+/**
+ * What a guided `init <token>` says when it had no OpenAPI file to upload and
+ * so did not claim: what happened, what to do, and that the command is still
+ * good. The claim is the only thing that uses a token up, and it was not sent.
+ */
+export const NO_SPEC_LINES = (oasFile) => [
+  `  ${red('✗')} No OpenAPI file was uploaded, so this project was not connected to your account.`,
+  `  ${dim(oasFile ? `${oasFile} is on record for this API, but the file isn't there.` : 'This setup has no OpenAPI file on record.')}`,
+  '',
+  `  Run the same command again. Step 1 finds your OpenAPI file, or writes one from your code.`,
+  `  ${dim(`This run did not use the command up. If it has expired by then, get a new one at ${ONBOARDING_URL}`)}`,
+];
+
 export default async function setupAccount({
   rootDir,
   apiRootDir,
@@ -201,6 +214,19 @@ export default async function setupAccount({
     return { apiKey };
   };
   if (artifacts.oas === 'claimed') return alreadyClaimed();
+
+  // ── From the dashboard, and no spec went up: don't claim ────────
+  // The spec is the point of a project the dashboard's command sets up: its
+  // page says the OpenAPI file is in once the project is claimed. A failed
+  // upload stopped above. With no file to upload at all (`none`) the claim
+  // would go through and that sentence would be false, so the token is not
+  // spent on it - the rule `init:oas` and an agent's `login` already follow.
+  // Nothing was claimed, so the same command still works: say so.
+  if (onboarding && artifacts.oas !== 'uploaded') {
+    update({ status: 'failed', message: NO_SPEC_LINES(oasFile) });
+    debug.markUnfinished('there was no OpenAPI file to upload, so the project was not connected');
+    return { apiKey };
+  }
 
   if (artifacts.settings === 'failed') {
     update({ message: [`  ${dim('!')} ${artifacts.settingsError || 'Settings upload skipped.'}`] });

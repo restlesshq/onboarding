@@ -494,6 +494,11 @@ away: the spec is uploaded, and the command prints the claim link
 as soon as it finds out, not only at the end, and while the page can still be
 told, it says to look in your terminal for the link.
 
+A command from your dashboard never connects a project whose OpenAPI file did
+not upload. `init:oas`, `init <token>` under a coding agent and the guided
+`init <token>` all stop first, say why, and leave the command unused, so you
+can run it again once the file is there.
+
 ## The production base URL
 
 Setup finds your API's public address itself, so you are not left to add it

@@ -6,9 +6,11 @@ vi.mock('../lib/context-auth.js', () => ({
   claimWithSession: vi.fn(async (args) => { claim.calls.push(args); return claim.result; }),
 }));
 const renew = vi.hoisted(() => ({ calls: [], result: { setupKey: 'sk-renewed', artifacts: {} } }));
+// What the upload came to: `uploaded`, `none` (no file to send), `failed` or `claimed`.
+const stage = vi.hoisted(() => ({ artifacts: null }));
 vi.mock('../lib/project-init.js', () => ({
   hashWriteKey: () => 'hash',
-  stageForClaim: vi.fn(async ({ setupKey }) => ({ artifacts: { oas: 'ok', endpoints: 3 }, setupKey })),
+  stageForClaim: vi.fn(async ({ setupKey }) => ({ artifacts: stage.artifacts, setupKey })),
   renewAndRestage: vi.fn(async (args) => { renew.calls.push(args); return renew.result; }),
 }));
 vi.mock('../lib/settings.js', () => ({ loadSettings: () => ({ apis: [{ rootDir: '.' }] }) }));
@@ -33,6 +35,7 @@ async function run(extra = {}) {
 }
 
 beforeEach(() => {
+  stage.artifacts = { oas: 'uploaded', endpoints: 3 };
   claim.calls.length = 0;
   renew.calls.length = 0;
   renew.result = { setupKey: 'sk-renewed', artifacts: {} };
@@ -131,6 +134,64 @@ describe('setupAccount with an onboarding session', () => {
       ['Connecting to your account', 97],
     ]);
     expect(session.settled).toBe('claimed');
+  });
+
+  // The token claims once, and the page then says the OpenAPI file is in. So
+  // it is only spent on a project whose spec went up: the rule `init:oas` and
+  // an agent's `login` follow too.
+  describe('a spec that did not go up', () => {
+    const neverClaims = async (artifacts) => {
+      stage.artifacts = artifacts;
+      const { session, posts, claims } = await onboardingWith({ status: 200, json: { claimed: true, project_slug: 'acme-api' } });
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+      const out = await run({ onboarding: session });
+      // No claim through the token, no welcome-session claim, and no claim link.
+      expect(claims).toEqual([]);
+      expect(claim.calls).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(out.result).toEqual({ apiKey: 'rk_1' });
+      expect(out.last.status).toBe('failed');
+      // The token is untouched: not claimed, not handed off, still able to post.
+      expect(session.settled).toBeNull();
+      expect(session.dead).toBe(false);
+      expect(posts.map((p) => p.message)).toEqual(['Uploading to Restless']);
+      return out;
+    };
+
+    it('is not claimed when there was no file to upload, and says what to do next', async () => {
+      const { text } = await neverClaims({ oas: 'none', settings: 'uploaded', endpoints: 0 });
+      expect(text.split('\n')).toEqual([
+        '  ✗ No OpenAPI file was uploaded, so this project was not connected to your account.',
+        '  This setup has no OpenAPI file on record.',
+        '  Run the same command again. Step 1 finds your OpenAPI file, or writes one from your code.',
+        '  This run did not use the command up. If it has expired by then, get a new one at https://app.restless.ai/onboarding',
+      ]);
+      expect(text).not.toMatch(/claimed|Setup complete|Logged in/);
+    });
+
+    it('is not claimed when the upload failed, and gives the reason', async () => {
+      const { text } = await neverClaims({ oas: 'failed', error: 'OAS upload failed: 500 nope', endpoints: 3 });
+      expect(text).toContain('✗ OAS upload failed: 500 nope');
+      expect(text).not.toMatch(/claimed|Setup complete/);
+    });
+
+    it('is claimed as before once the spec is up', async () => {
+      stage.artifacts = { oas: 'uploaded', settings: 'uploaded', endpoints: 3 };
+      const { session, claims } = await onboardingWith({ status: 200, json: { claimed: true, project_slug: 'acme-api' } });
+      const { result, last } = await run({ onboarding: session });
+      expect(claims).toEqual([{ token: TOKEN, project_id: 'p1', setup_key: 'sk' }]);
+      expect(result).toEqual({ apiKey: 'rk_1', email: '', slug: 'acme-api' });
+      expect(last.status).toBe('done');
+      expect(session.settled).toBe('claimed');
+    });
+
+    it('still ends on the claim link without a token: a setup with no spec is only refused for the dashboard command', async () => {
+      stage.artifacts = { oas: 'none', settings: 'uploaded', endpoints: 0 };
+      claim.result = { ok: true, email: 'a@b.co', slug: 'acme-api' };
+      const { result } = await run({ sessionToken: 'welcome' });
+      expect(result).toMatchObject({ slug: 'acme-api' });
+    });
   });
 
   it('falls back to the claim link when the session will not take the project', async () => {
