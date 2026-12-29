@@ -15,7 +15,7 @@ import { loadOas } from '../lib/oas-auth.js';
 import { isInteractive } from '../lib/env.js';
 import { findTestCandidates, buildCurl } from '../lib/test-endpoint.js';
 import { listFiles } from '../lib/grep-sdk.js';
-import { curlArgv } from '../lib/curl-argv.js';
+import { curlArgv, curlAddress, curlOnlyReads } from '../lib/curl-argv.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -55,10 +55,10 @@ const SCHEMELESS_HOST = /(?<![\w./-])([a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?)(?=[/
  * (curl treats `api.example.com/x` as a real http request). Trailing
  * slashes are trimmed to avoid a double-slash when the path is absolute.
  */
-function rewriteCurlBase(curl, localBase) {
+export function rewriteCurlBase(curl, localBase) {
   const clean = localBase.replace(/\/+$/, '');
   return curl
-    .replace(/https?:\/\/[^\s/'"`]+/g, clean)
+    .replace(/https?:\/\/[^\s/'"`]+/gi, clean)
     .replace(SCHEMELESS_HOST, (m) => (isLocalHost(m) ? m : clean.replace(/^https?:\/\//, '')));
 }
 
@@ -82,22 +82,31 @@ function isLocalHost(host) {
   return name === 'localhost' || name === '127.0.0.1' || name === '0.0.0.0' || name === '[::1]' || name === '::1';
 }
 
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]']);
+
 /**
- * Belt-and-braces guard: after rewriting, sniff the actual URL the
- * curl will hit and confirm it's localhost. If somehow it isn't (the
- * user edited the box, the saved curl had a non-URL form, etc.) we
- * refuse to run and surface a clear error instead of silently firing
- * a request at production.
+ * The last check before a curl runs: its one address, parsed, is the local
+ * machine. A command that is not a plain curl, or whose address does not
+ * parse, is not local: nothing is guessed. The step's requests go to the dev
+ * server only, never to wherever a saved command or a spec pointed.
  */
-function curlTargetIsLocal(curl) {
-  const schemed = curl.match(/\bhttps?:\/\/([^\s/'"`]+)/);
-  if (schemed) return isLocalHost(schemed[1]);
-  // No schemed URL - look for a bare host[:port] token. curl resolves
-  // `api.example.com/x` as a real http request, so a non-local bare host
-  // is just as dangerous as a schemed one.
-  const bare = curl.match(SCHEMELESS_HOST);
-  if (bare) return bare.every(isLocalHost);
-  return true; // relative URL only → curl stays local; let it fail loudly if not.
+export function curlTargetIsLocal(curl) {
+  const address = curlAddress(curl);
+  return !!address && LOCAL_HOSTNAMES.has(address.hostname);
+}
+
+/**
+ * A `testCurl` from the repo's settings, or null when the step should use its
+ * own request instead. The settings file is the repo's, and the step runs
+ * with no question when there is no terminal, so a saved command is used only
+ * when it does what the CLI's own test request does: a plain GET or HEAD
+ * (`curlArgv`), with no body. Its address is re-pointed at the dev server
+ * before every run (`rewriteCurlBase`, `curlTargetIsLocal`).
+ */
+export function usableSavedCurl(saved) {
+  if (typeof saved !== 'string') return null;
+  const cleaned = stripAuthPlaceholder(saved);
+  return curlOnlyReads(cleaned) ? cleaned : null;
 }
 
 /**
@@ -176,7 +185,7 @@ function detectLocalPort(searchDir, language = 'javascript', framework = '') {
   //    accept an optional `export ` prefix and a trailing comment, and try
   //    the canonical `PORT` first before common alternatives.
   try {
-    const envFiles = fs.readdirSync(searchDir).filter((f) => /^\.env(\..+)?$/.test(f));
+    const envFiles = fs.readdirSync(searchDir).filter((f) => /^\.env(\.[\w.-]+)?$/.test(f));
     for (const name of ['PORT', 'SERVER_PORT', 'APP_PORT', 'API_PORT']) {
       const re = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*["']?(\\d{2,5})["']?`, 'm');
       for (const f of envFiles) {
@@ -251,10 +260,7 @@ export default async function testSetup({
   // on every probe. Falls back to a bare GET / if none was saved.
   const settings = loadSettings(rootDir);
   const apiEntry = settings.apis?.find((a) => a.rootDir === (apiRootDir || '.')) || settings.apis?.[0];
-  // A saved curl is only used when it is a plain curl command (see
-  // `curlArgv`): the settings file is the repo's, and so is what it says.
-  const cleanedCurl = typeof apiEntry?.testCurl === 'string' ? stripAuthPlaceholder(apiEntry.testCurl) : null;
-  const savedCurl = cleanedCurl && curlArgv(cleanedCurl) ? cleanedCurl : null;
+  const savedCurl = usableSavedCurl(apiEntry?.testCurl);
 
   // The base URL is mutable - the user can correct a wrong guess mid-flight,
   // so `localBase()` always reflects the current choice. We compose it from

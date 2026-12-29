@@ -62,6 +62,14 @@ external refs is uploaded exactly as written. If a ref points at a file that
 isn't there, setup says which one when you pick the spec, rather than uploading
 a spec with holes in it.
 
+The spec file, and every file a `$ref` names, has to be a `.yaml`, `.yml` or
+`.json` file inside your repo that git does not ignore, not a dotfile and not
+in a dot-folder (`.restless/` is the exception), and the spec itself has to
+have `openapi` or `swagger` at the top. Anything else is refused by name and
+nothing is uploaded. If your real spec is git-ignored on purpose (a generated
+file, say), take it out of `.gitignore`, or copy it to a path git does not
+ignore and run `npx restless update --oas <that file>`.
+
 # One API, several spec files
 
 A Restless project is one API with one spec. If yours is split across several
@@ -316,30 +324,30 @@ in for your project, for the agent you're using to do in the open.
 
 # Always the newest version
 
-`npx restless` runs whatever copy npm cached the first time you used it, and
-some versions of npm never look for a newer one. So each command starts by
-asking the npm registry what the latest version is. If the copy that is running
-came out of npx's cache and is older, it says so in one line and runs your
-command on the new version instead:
+npm does this for you. A plain `npx restless` asks the registry for the latest
+version each time and runs it, even when an older copy is in its cache (npm 9
+and later; this package needs Node 22.19 or newer, which comes with npm 10).
+
+The CLI itself never downloads or starts another copy. It only tells you when
+it can see that it is old: each command asks the npm registry what the latest
+version is, and if the copy that is running is older it prints one line on
+stderr and carries on with your command:
 
 ```
-restless 0.13.0 is available (this is 0.12.0). Running this command on 0.13.0 instead.
+restless 0.13.1 is available (this is 0.13.0).
 ```
 
-Everything after that line, and the exit code, is the new version's. It is the
-same command with the same arguments; nothing is asked.
+You would see that with an old npm that kept a cached copy, or with a copy
+installed in your project or globally, where the line also says to update your
+installed copy.
 
  - **It never gets in the way.** The check has one second. Offline, a slow
-   network or an error all mean it carries on with the copy you have, without a
-   word. If npm can't fetch the new version, the copy you have does the work.
- - **It leaves a version you chose alone.** `npx restless@0.12.0` runs 0.12.0.
-   A copy installed in your project or globally is not replaced either: it
-   prints a one-line note that a newer version exists, and carries on.
- - **It only runs a copy that came from npm itself.** The new version is
-   started only when npm is set to its own registry
-   (`https://registry.npmjs.org/`) and checks certificates the usual way. A
-   registry set anywhere else, a repo's `.npmrc` included, gets a one-line
-   note that a newer version exists, and the copy you have does the work.
+   network or an error all mean it carries on without a word.
+ - **It leaves a version you chose alone.** `npx restless@0.12.0` runs 0.12.0,
+   and is not checked.
+ - **It does nothing with the answer but print it.** The registry is the one
+   npm is set to, which a repo's `.npmrc` can change. The worst that can do
+   is make the note appear.
  - **`help` and `version` don't check.**
  - **To turn it off**, set `RESTLESS_SKIP_UPDATE_CHECK=1`.
 
@@ -525,6 +533,11 @@ afterwards. It looks in this order, strongest evidence first:
     has no `.vercel/` or `.netlify/` of its own, the main checkout's link is
     read.
  4. **One request** to each of the best few, to see that something answers.
+    It goes to the address's root only, and only for an address that came from
+    your hosting platform or from a file git tracks with no uncommitted change.
+    An address from a new or edited file is not looked up: it is shown as a
+    guess and never recorded on its own. (Commit the file and run it again, or
+    pass the address in with `--base-url`.)
  5. **Your coding agent reads the repo for it**, when the steps above leave it
     unsettled and nobody is there to ask (`init:oas`). An address it reports
     counts only if a file in your repo has that hostname written in it.

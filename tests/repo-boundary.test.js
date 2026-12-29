@@ -6,8 +6,8 @@ import path from 'path';
 import { setGitRoot, isRealInside, realPathOf, safeWriteFileSync, safeAppendFileSync, OutsideRepoError } from '../lib/pathGuard.js';
 import { readSpecForUpload, loadBundledOas } from '../lib/oas-bundle.js';
 import { loadSettings, saveSettings } from '../lib/settings.js';
-import { findExistingEnvFile } from '../steps/prepare-account.js';
-import { createWorld, TOKEN } from './helpers/onboarding-stub.js';
+import { findExistingEnvFile, envFileForKey } from '../steps/prepare-account.js';
+import { createWorld, PETS_API, SPEC, TOKEN } from './helpers/onboarding-stub.js';
 
 // A repo we did not write can name any file: in a `$ref`, in
 // `.restless/settings.json`, or by making `.restless` or `.env` a symlink.
@@ -181,12 +181,19 @@ describe('files outside the repo', () => {
       expect(fs.readFileSync(zshrc, 'utf8')).toBe('export PATH=/bin\n');
     });
 
-    it('is still used when the link stays inside the repo', () => {
-      inRepo('config/env', 'PORT=3000\n');
-      fs.symlinkSync(path.join(repo, 'config', 'env'), path.join(repo, '.env'));
-      expect(findExistingEnvFile(repo, repo)).toBe(path.join(repo, '.env'));
-      safeAppendFileSync(path.join(repo, '.env'), 'RESTLESS_KEY=x\n');
-      expect(fs.readFileSync(path.join(repo, 'config', 'env'), 'utf8')).toBe('PORT=3000\nRESTLESS_KEY=x\n');
+    it('is not used when the link stays inside the repo either: a key is never written through a link', () => {
+      inRepo('package.json', '{"name":"pets"}\n');
+      fs.symlinkSync('package.json', path.join(repo, '.env'));
+      expect(findExistingEnvFile(repo, repo)).toBeNull();
+      // And since `.env` is where a new file would go, it stops there, before anything is registered.
+      expect(() => envFileForKey(repo, repo)).toThrow(/^\.env is a link, and Restless does not write a key through a link\./);
+      expect(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).toBe('{"name":"pets"}\n');
+      // A linked `.env.local` is passed over; a real `.env` beside it is used.
+      fs.rmSync(path.join(repo, '.env'));
+      fs.symlinkSync('package.json', path.join(repo, '.env.local'));
+      expect(envFileForKey(repo, repo)).toBeNull();
+      inRepo('.env', 'PORT=3000\n');
+      expect(envFileForKey(repo, repo)).toBe(path.join(repo, '.env'));
     });
 
     it('a link that points at nothing outside is refused too: writing would create the file there', () => {
@@ -325,6 +332,30 @@ describe('the real bin in a repo that points outside itself', () => {
     expect(world.calls.map((c) => c.route)).not.toContain('settings');
   });
 
+  for (const [what, plant] of [
+    ['a link out of the repo', (w, out) => fs.symlinkSync(path.join(out, 'victim.json'), path.join(w.repo, '.restless', 'openapi.json'))],
+    ['a link to a file in the repo', (w) => fs.symlinkSync('../package.json', path.join(w.repo, '.restless', 'openapi.json'))],
+  ]) {
+    it(`the model is never told to write a spec through ${what}`, async () => {
+      fs.rmSync(path.join(world.repo, 'docs'), { recursive: true, force: true });
+      fs.rmSync(path.join(world.repo, '.restless'), { recursive: true, force: true });
+      world.writeRepo('server.js', "const app = require('express')();\napp.get('/pets', (req, res) => res.json([]));\napp.listen(3000);\n");
+      fs.mkdirSync(path.join(world.repo, '.restless'), { recursive: true });
+      fs.writeFileSync(path.join(outside, 'victim.json'), '{"mine":true}\n');
+      const pkg = fs.readFileSync(path.join(world.repo, 'package.json'), 'utf8');
+      plant(world, outside);
+      world.installCodex({ apis: [PETS_API], spec: SPEC });
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(fs.readFileSync(path.join(outside, 'victim.json'), 'utf8')).toBe('{"mine":true}\n');
+      expect(fs.readFileSync(path.join(world.repo, 'package.json'), 'utf8')).toBe(pkg);
+      expect(res.status).toBe(1);
+      expect(res.stdout + res.stderr).toMatch(/\.restless\/openapi\.json (points outside this repo|is a link)/);
+      expect(res.stdout).not.toContain('Your API is in Restless');
+      expect(world.prompts().some((p) => p.includes('Write the file to EXACTLY'))).toBe(false);
+      for (const route of ['oas', 'claim']) expect(world.calls.map((c) => c.route), route).not.toContain(route);
+    });
+  }
+
   it('key does not write the key through a .env link that leaves the repo', async () => {
     const zshrc = path.join(outside, 'zshrc');
     fs.writeFileSync(zshrc, 'export PATH=/bin\n');
@@ -336,9 +367,29 @@ describe('the real bin in a repo that points outside itself', () => {
 
     fs.rmSync(path.join(world.repo, '.env'));
     fs.symlinkSync(zshrc, path.join(world.repo, '.env'));
+    const before = world.calls.length;
     const res = await world.run(['key', '--json'], { env: { RESTLESS_NONINTERACTIVE: '' } });
     expect(res.status).toBe(1);
-    expect(res.stdout + res.stderr).toContain('.env points outside this repo');
+    expect(res.stdout + res.stderr).toContain('.env is a link, and Restless does not write a key through a link');
+    expect(res.stdout + res.stderr).not.toContain("Couldn't register");
     expect(fs.readFileSync(zshrc, 'utf8')).toBe('export PATH=/bin\n');
+    // It stopped before a project was registered: no orphan project.
+    expect(world.calls.slice(before).map((c) => c.route)).not.toContain('init');
   });
+
+  for (const command of [['key', '--json'], ['init:oas', TOKEN]]) {
+    it(`${command[0]} stops before registering when .env is a link, even to a file in the repo`, async () => {
+      const pkg = path.join(world.repo, 'package.json');
+      const was = fs.existsSync(pkg) ? fs.readFileSync(pkg, 'utf8') : (fs.writeFileSync(pkg, '{"name":"pets"}\n'), '{"name":"pets"}\n');
+      fs.rmSync(path.join(world.repo, '.env'), { force: true });
+      fs.symlinkSync('package.json', path.join(world.repo, '.env'));
+      const res = await world.run(command);
+      expect(res.status).toBe(1);
+      expect(res.stdout + res.stderr).toContain('.env is a link, and Restless does not write a key through a link');
+      expect(res.stdout + res.stderr).not.toContain("Couldn't register");
+      expect(res.stdout).not.toContain('Your API is in Restless');
+      expect(fs.readFileSync(pkg, 'utf8')).toBe(was);
+      for (const route of ['init', 'oas', 'claim']) expect(world.calls.map((c) => c.route), route).not.toContain(route);
+    });
+  }
 });

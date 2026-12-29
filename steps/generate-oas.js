@@ -21,7 +21,8 @@ import { combineSpecFiles, combinableSpecs, describeRenames, summarizeSpecList }
 import { readSpecForUpload } from '../lib/oas-bundle.js';
 import { loadOas } from '../lib/oas-auth.js';
 import { findTestCandidates, buildCurl } from '../lib/test-endpoint.js';
-import { safeWriteFileSync, safeMkdirSync } from '../lib/pathGuard.js';
+import { safeWriteFileSync, safeMkdirSync, assertModelMayWrite } from '../lib/pathGuard.js';
+import { cleanText } from '../lib/clean-text.js';
 import { isInteractive } from '../lib/env.js';
 import { CLI_NAME } from '../lib/config.js';
 import {
@@ -378,6 +379,7 @@ async function ensurePathCoverage({ apiDir, oasFullPath, packageDir, setSpinner 
     const missingList = missing
       .map((m) => `- ${m.methods.join(', ')} ${m.path}  (${m.file})`)
       .join('\n');
+    assertModelMayWrite(oasFullPath);
     await runAI(loadPrompt('fill-oas-paths', { oasFile: oasFullPath, missingList }), packageDir, {
       setSpinner,
       label: 'fill-oas-paths',
@@ -751,7 +753,7 @@ async function finalizeApi({
   let oasDoc = null;
   try { if (finalOasFile) oasDoc = loadOas(path.join(rootDir, finalOasFile)); } catch {}
   const { domain, search: baseUrlSearch } = await settleBaseUrl({
-    rootDir, packageDir, apiRootDir, oasDoc, stated: statedBaseUrl,
+    rootDir, packageDir, apiRootDir, oasDoc, oasFile: finalOasFile ? path.join(rootDir, finalOasFile) : null, stated: statedBaseUrl,
     unattended, update, setSpinner, firstEndpoint, onPhase,
   });
 
@@ -1243,7 +1245,7 @@ async function rememberedWithBaseUrl(api, { rootDir, packageDir, update, setSpin
   let oasDoc = null;
   try { oasDoc = loadOas(path.join(rootDir, api.oasFile)); } catch {}
   const { domain, search } = await settleBaseUrl({
-    rootDir, packageDir, apiRootDir: api.rootDir || '.', oasDoc, stated,
+    rootDir, packageDir, apiRootDir: api.rootDir || '.', oasDoc, oasFile: api.oasFile ? path.join(rootDir, api.oasFile) : null, stated,
     unattended: true, update, setSpinner, onPhase,
   });
   if (domain) {
@@ -1398,6 +1400,9 @@ export async function generateOasWithAi({
   // project root," which sometimes meant the monorepo above the user's
   // actual package.
   const oasFullPath = path.resolve(rootDir, oasFile);
+  // The model is handed this path to write to (and the parts folder beside it).
+  assertModelMayWrite(oasFullPath);
+  assertModelMayWrite(path.join(path.dirname(oasFullPath), PARTS_DIRNAME));
   const apiDir = path.resolve(packageDir, apiRootDir || '.');
   const endpointChecklist = buildEndpointChecklist(apiDir);
 
@@ -1578,7 +1583,7 @@ export default async function generateOas({
     if (chosen) {
       onPhase?.('found', { oasFile: chosen.api.oasFile });
       update({ sub: { 0: 'done', 1: 'done', 2: 'done' }, status: 'done', message: [
-        `  ${green('✓')} Using ${bold(chosen.api.name)}: ${bold(chosen.api.oasFile)} ${dim(`(${chosen.endpoints} endpoint${chosen.endpoints === 1 ? '' : 's'})`)}.`,
+        `  ${green('✓')} Using ${bold(chosen.api.name)}: ${bold(cleanText(chosen.api.oasFile, { max: 300 }))} ${dim(`(${chosen.endpoints} endpoint${chosen.endpoints === 1 ? '' : 's'})`)}.`,
       ]});
       debug.log('generate-oas.reused', { oasFile: chosen.api.oasFile, endpoints: chosen.endpoints });
       if (unattended && (baseUrl || !chosen.api.baseUrl)) {
@@ -1768,7 +1773,7 @@ export default async function generateOas({
   // If the chosen API is already fully set up, short-circuit.
   if (selectedApi.isSetup && selectedExisting) {
     update({ sub: { 0: 'done', 1: 'done', 2: 'done' }, status: 'done', message: [
-      `  ${green('✓')} ${bold(selectedApi.name)} is already set up (${selectedExisting.oasFile}).`,
+      `  ${green('✓')} ${bold(selectedApi.name)} is already set up (${cleanText(selectedExisting.oasFile, { max: 300 })}).`,
       `  ${dim('Delete the entry from .restless/settings.json if you want to regenerate.')}`,
     ]});
     onPhase?.('found', { oasFile: selectedExisting.oasFile });

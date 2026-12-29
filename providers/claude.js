@@ -134,7 +134,7 @@ export default {
       const verdict = guard(input.tool_name, input.tool_input);
       if (!verdict) return {};
       deniedIds.add(input.tool_use_id);
-      denied.push(verdict.path);
+      if (verdict.path) denied.push(verdict.path);
       debug.log('ai.tool.denied', { tool: input.tool_name, path: verdict.path, reason: verdict.owner ? 'other-checkout' : 'outside-project' });
       return {
         hookSpecificOutput: {

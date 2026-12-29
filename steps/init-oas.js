@@ -25,6 +25,7 @@ import { publicHttpsUrl } from '../lib/base-url-scan.js';
 import { agentAskLines, describeSources, SET_BASE_URL_LATER } from '../lib/base-url-ladder.js';
 import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { provisionProjectKey } from './prepare-account.js';
+import { cleanText } from '../lib/clean-text.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
 import { mcpNextStep, mcpJsonHint } from './mcp.js';
@@ -396,6 +397,8 @@ export async function runInitOas({
     try {
       project = await provisionProjectKey({ rootDir, apiRootDir, apiDir, agent: provider.id, fetchImpl });
     } catch (err) {
+      // A refusal to write (a linked `.env`) is not a failed registration: nothing was sent.
+      if (err?.code === 'EOUTSIDEROOT') throw err;
       return fail(`Couldn't register this project with ${SITE_URL}.`, {
         code: 'network-unreachable',
         details: [err?.message || String(err)],
@@ -490,7 +493,7 @@ export async function runInitOas({
     debug.log('init-oas.done', { outcome: claim.outcome, endpoints: artifacts.endpoints, generated });
 
     console.log('');
-    console.log(`  ${green('✓')} Uploaded ${bold(api.oasFile)} ${dim(`(${plural(artifacts.endpoints, 'endpoint')})`)}.`);
+    console.log(`  ${green('✓')} Uploaded ${bold(cleanText(api.oasFile, { max: 300 }))} ${dim(`(${plural(artifacts.endpoints, 'endpoint')})`)}.`);
     if (claim.outcome === 'claimed') console.log(`  ${green('✓')} Connected to the Restless account ${bold(account)}.`);
     if (envRel) {
       // A key that was already there and is now gone is a change to a file

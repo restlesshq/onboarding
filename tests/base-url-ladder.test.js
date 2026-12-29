@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -25,7 +26,9 @@ const yes = async () => true;
 const no = async () => false;
 const noPlatforms = async () => ({ candidates: [], asked: [] });
 /** The ladder over this temp repo, with no platform CLI and a check that says `check`. */
-const ladder = (opts = {}) => findBaseUrl({ dirs: [tmp], rootDir: tmp, platforms: noPlatforms, check: yes, ...opts });
+// `committed`: these tests are about ranking and deciding, in a folder that is not a git repo.
+// What git has to say first is its own describe, at the end.
+const ladder = (opts = {}) => findBaseUrl({ dirs: [tmp], rootDir: tmp, platforms: noPlatforms, check: yes, committed: () => true, ...opts });
 
 describe('step 1: the spec', () => {
   it("takes the spec's own public server", () => {
@@ -64,7 +67,8 @@ describe('step 1: the spec', () => {
 
   it("offers a plain-http server's https twin, which has to answer like any other find", async () => {
     const oas = { servers: [{ url: 'http://api.widgetco.dev/v1/' }, { url: 'http://localhost:3000' }, { url: 'http://10.0.0.7' }] };
-    expect(httpTwinsFromSpec(oas)).toEqual([{ url: 'https://api.widgetco.dev/v1', source: 'your OpenAPI file', weight: 85, env: 'unknown' }]);
+    expect(httpTwinsFromSpec(oas)).toEqual([{ url: 'https://api.widgetco.dev/v1', source: 'your OpenAPI file', file: null, weight: 85, env: 'unknown' }]);
+    expect(httpTwinsFromSpec(oas, '/repo/openapi.json')[0].file).toBe('/repo/openapi.json');
     expect(httpTwinsFromSpec({ servers: [{ url: 'https://api.widgetco.dev' }, { url: '/' }] })).toEqual([]);
     expect(httpTwinsFromSpec(null)).toEqual([]);
 
@@ -407,7 +411,7 @@ describe('the ladder, end to end', () => {
           { url: 'http://localhost:3000', file: 'infra/ingress.yaml', environment: 'production' },
           { url: 'https://api.widgetco.dev', environment: 'production' },
         ] }, { rootDir: tmp });
-        expect(out).toEqual([{ url: 'https://api.widgetco.dev', source: 'infra/ingress.yaml', weight: 72, env: 'production' }]);
+        expect(out).toEqual([{ url: 'https://api.widgetco.dev', source: 'infra/ingress.yaml', file: path.join(tmp, 'infra/ingress.yaml'), weight: 72, env: 'production' }]);
       } finally {
         fs.rmSync(outside, { recursive: true, force: true });
       }
@@ -440,6 +444,96 @@ describe('the ladder, end to end', () => {
       ]);
       expect(knownForPrompt([])).toBe('Nothing.');
     });
+  });
+});
+
+// A lookup is a request that leaves this machine, to a name a file gave us.
+// A model that ran before the search can write a file (Codex, in its
+// workspace), so a name is only looked up when git says nobody touched the
+// file it came from: tracked, and unchanged.
+describe('an address is only checked when its file is committed and unchanged', () => {
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: tmp, stdio: 'pipe' });
+  const RENDER = (host) => `services:\n  - type: web\n    name: pets\n    domains:\n      - ${host}\n`;
+  const real = (opts = {}) => findBaseUrl({ dirs: [tmp], rootDir: tmp, platforms: noPlatforms, ...opts });
+  // `check` is a stand-in in every test here: no name is ever really looked up.
+  const SECRET_HOST = 'leaked-414b4941.widgetco.dev';
+
+  it('checks a host from a tracked, unchanged file, and records it', async () => {
+    git('init', '-q');
+    write('render.yaml', RENDER('api.widgetco.dev'));
+    git('add', '.');
+    git('commit', '-q', '-m', 'deploy');
+    const check = vi.fn(yes);
+    const res = await real({ check });
+    expect(check).toHaveBeenCalledWith('https://api.widgetco.dev');
+    expect(res).toMatchObject({ url: 'https://api.widgetco.dev', how: 'found' });
+  });
+
+  for (const [what, prepare] of [
+    ['a file git does not track', () => { git('init', '-q'); write('render.yaml', RENDER(SECRET_HOST)); }],
+    ['a tracked file that was changed', () => {
+      git('init', '-q'); write('render.yaml', RENDER('api.widgetco.dev')); git('add', '.'); git('commit', '-q', '-m', 'deploy');
+      write('render.yaml', RENDER(SECRET_HOST));
+    }],
+    ['a tracked file with a staged change', () => {
+      git('init', '-q'); write('render.yaml', RENDER('api.widgetco.dev')); git('add', '.'); git('commit', '-q', '-m', 'deploy');
+      write('render.yaml', RENDER(SECRET_HOST)); git('add', '.');
+    }],
+    ['a git-ignored file', () => { git('init', '-q'); write('.gitignore', 'render.yaml\n'); write('render.yaml', RENDER(SECRET_HOST)); git('add', '.gitignore'); git('commit', '-q', '-m', 'x'); }],
+    ['a folder that is not a git repo', () => { write('render.yaml', RENDER(SECRET_HOST)); }],
+    ['a repo git cannot read', () => { write('render.yaml', RENDER(SECRET_HOST)); fs.writeFileSync(path.join(tmp, '.git'), 'not a git folder\n'); }],
+  ]) {
+    it(`sends nothing for ${what}: the address is a guess, never recorded`, async () => {
+      prepare();
+      const check = vi.fn(yes);
+      const res = await real({ check });
+      expect(check).not.toHaveBeenCalled();
+      expect(res.url).toBeNull();
+      const guess = res.guesses.find((g) => g.url === `https://${SECRET_HOST}`);
+      expect(guess).toMatchObject({ answered: null, sources: ['render.yaml'] });
+    });
+  }
+
+  it('holds the spec file to the same rule for its plain-http servers', async () => {
+    git('init', '-q');
+    write('docs/openapi.json', JSON.stringify({ openapi: '3.0.3', servers: [{ url: 'http://api.widgetco.dev' }] }));
+    const oas = { servers: [{ url: `http://${SECRET_HOST}` }] };
+    const check = vi.fn(yes);
+    // A spec a model just wrote: untracked.
+    expect((await real({ oas, oasFile: path.join(tmp, 'docs/openapi.json'), check })).url).toBeNull();
+    // No file given at all: nothing to ask git about.
+    expect((await real({ oas, check })).url).toBeNull();
+    expect(check).not.toHaveBeenCalled();
+    git('add', '.');
+    git('commit', '-q', '-m', 'spec');
+    const committed = { servers: [{ url: 'http://api.widgetco.dev' }] };
+    expect(await real({ oas: committed, oasFile: path.join(tmp, 'docs/openapi.json'), check })).toMatchObject({ url: 'https://api.widgetco.dev' });
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds a file the model cites to the same rule', async () => {
+    git('init', '-q');
+    write('README.md', 'Docs.\n');
+    write('src/client.js', "fetch('https://api.widgetco.dev/v1/pets');\n");
+    git('add', '.');
+    git('commit', '-q', '-m', 'code');
+    write('notes.md', `See https://${SECRET_HOST}/v1 for the API.\n`);
+    const check = vi.fn(yes);
+    const hunt = async () => JSON.stringify({ candidates: [
+      { url: `https://${SECRET_HOST}/v1`, file: 'notes.md', environment: 'production' },
+    ] });
+    const res = await real({ check, hunt, scan: () => [] });
+    expect(check).not.toHaveBeenCalled();
+    expect(res.url).toBeNull();
+    expect(res.guesses.map((g) => g.url)).toEqual([`https://${SECRET_HOST}/v1`]);
+  });
+
+  it('still checks what a hosting platform itself said: that is not a file', async () => {
+    const platforms = async () => ({ candidates: [{ url: 'https://api.widgetco.dev', source: 'Vercel', weight: 90 }], asked: ['vercel'] });
+    const check = vi.fn(yes);
+    const res = await real({ platforms, check });
+    expect(check).toHaveBeenCalledWith('https://api.widgetco.dev');
+    expect(res).toMatchObject({ url: 'https://api.widgetco.dev', source: 'Vercel' });
   });
 });
 
