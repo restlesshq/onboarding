@@ -369,7 +369,7 @@ export async function claimAtLogin({ session, artifacts, rootDir, projectId, set
     console.log(JSON.stringify({
       ok: true, claimed: true, message: DONE_LINE, url: `${SITE_URL}/api/${claim.slug}`,
       projectSlug: claim.slug, projectId, uploads: artifacts, ...(session.account && { account: session.account }),
-      ...mcpJsonHint(CLI_NAME),
+      ...mcpJsonHint(CLI_NAME, { cwd: rootDir }),
     }, null, 2));
   } else {
     console.log('');

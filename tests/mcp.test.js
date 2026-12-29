@@ -870,6 +870,19 @@ describe('the Restless MCP server', () => {
       expect(res.stdout + res.stderr).not.toMatch(/mcp/i);
     });
 
+    it('leaves the --json field out in CI', async () => {
+      const ci = await world.run(['init:oas', TOKEN, '--json'], { env: { CI: 'true' } });
+      expect(JSON.parse(ci.stdout)).toMatchObject({ ok: true, claimed: true });
+      expect(ci.stdout + ci.stderr).not.toMatch(/mcp/i);
+    });
+
+    it('leaves the --json field out when the agent running it already has the server', async () => {
+      writeClaudeJson({ mcpServers: { 'restless-docs': { type: 'http', url: MCP_URL } } });
+      const has = await world.run(['init:oas', TOKEN, '--json'], { env: { RESTLESS_AGENT: 'claude' } });
+      expect(JSON.parse(has.stdout)).toMatchObject({ ok: true, claimed: true });
+      expect(JSON.parse(has.stdout).mcp).toBeUndefined();
+    });
+
     it('names it as a field with --json, with stdout still one document and no extra lines', async () => {
       const res = await world.run(['init:oas', TOKEN, '--json']);
       expect(JSON.parse(res.stdout).mcp).toEqual({

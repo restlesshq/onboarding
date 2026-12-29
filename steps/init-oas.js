@@ -541,7 +541,7 @@ export async function runInitOas({
     // ── 7. Done ───────────────────────────────────────────────────
     const url = `${SITE_URL}/api/${claim.slug}`;
     if (asJson) {
-      out.result({ ok: true, claimed: true, message: DONE_LINE, url, projectSlug: claim.slug, ...summary, ...mcpJsonHint(CLI_NAME) });
+      out.result({ ok: true, claimed: true, message: DONE_LINE, url, projectSlug: claim.slug, ...summary, ...mcpJsonHint(CLI_NAME, { cwd }) });
       return 0;
     }
     // These two lines, exactly, last. The dashboard's prompt tells the coding

@@ -73,13 +73,29 @@ export function mcpUsage(cli = CLI_NAME) {
 }
 
 /**
+ * Is there anyone to tell about the server, and anything to tell them? Not in
+ * CI, where there is no coding agent to add it to, not on a machine that has
+ * answered No, and not when the agent running this already has it. One rule
+ * for the stderr lines and the `--json` field, so they can't disagree.
+ */
+function worthNaming({ cwd = process.cwd(), env = process.env } = {}) {
+  try {
+    if (env.CI || mcpDeclined()) return false;
+    const agent = detectAgent();
+    return !((agent === 'claude' || agent === 'codex') && planFor(agent, { cwd, env }).status === 'configured');
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The field a `--json` result carries so a coding agent learns the command
  * exists. It names the command without `--yes` on purpose: run as printed, by
- * an agent, it changes nothing and lists what it would do. Left out on a
- * machine that has answered No.
+ * an agent, it changes nothing and lists what it would do. Left out whenever
+ * the stderr lines would be (see `worthNaming`).
  */
-export function mcpJsonHint(cli = CLI_NAME) {
-  if (mcpDeclined()) return {};
+export function mcpJsonHint(cli = CLI_NAME, where = {}) {
+  if (!worthNaming(where)) return {};
   return {
     mcp: {
       command: `npx ${cli} ${COMMAND}`,
@@ -111,14 +127,12 @@ export function mcpNextStepLines({ cli = CLI_NAME, forAgent = true } = {}) {
  * to be asked. On stderr: the done line and the project's URL stay the last
  * two lines of stdout, which is what a coding agent is told to look for.
  *
- * Silent in CI, where there is no coding agent to add it to, when the agent
- * running this already has the server, and on a machine that has answered No.
+ * Silent in CI, when the agent running this already has the server, and on a
+ * machine that has answered No (see `worthNaming`).
  */
 export function mcpNextStep({ cwd = process.cwd(), env = process.env } = {}) {
   try {
-    if (env.CI || mcpDeclined()) return false;
-    const agent = detectAgent();
-    if ((agent === 'claude' || agent === 'codex') && planFor(agent, { cwd, env }).status === 'configured') return false;
+    if (!worthNaming({ cwd, env })) return false;
     const forAgent = isAgent() || !process.stdout.isTTY;
     process.stderr.write(`\n${mcpNextStepLines({ forAgent }).join('\n')}\n`);
     return true;
