@@ -88,6 +88,36 @@ describe('finalize (always-write, conditional upload)', () => {
   });
 });
 
+describe('secrets in argv', () => {
+  it('replaces a secret argument whole, however short, and shreds nothing else', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init', 'c0de', '--agent', 'codex'], secrets: ['c0de'] });
+    debug.log('note', { text: 'decoded the c0de path' });
+    const { meta, entries } = debug.snapshot();
+
+    expect(meta.argv).toEqual(['init', '[REDACTED]', '--agent', 'codex']);
+    // Too short to scrub everywhere: only the argument itself goes.
+    expect(entries.at(-1).text).toBe('decoded the c0de path');
+  });
+
+  it('still scrubs a long one everywhere it appears', async () => {
+    const debug = await freshDebug();
+    const token = '0123456789abcdef0123456789abcdef';
+    debug.init({ argv: ['node', 'api', 'init', token], secrets: [token] });
+    debug.log('note', { text: `saw ${token} in passing` });
+    const { meta, entries } = debug.snapshot();
+
+    expect(meta.argv).toEqual(['init', '[REDACTED]']);
+    expect(entries.at(-1).text).toBe('saw [REDACTED] in passing');
+  });
+
+  it('leaves argv alone when nothing in it is secret', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init', 'events', 'billing'] });
+    expect(debug.snapshot().meta.argv).toEqual(['init', 'events', 'billing']);
+  });
+});
+
 describe('findLatestLocalLog', () => {
   it('returns null when no logs exist', async () => {
     const debug = await freshDebug();
@@ -449,5 +479,56 @@ describe('signals', () => {
     expect(jsonFiles().length).toBe(1);
     expect(offer).not.toHaveBeenCalled();
     expect(exit).toHaveBeenCalledWith(143);
+  });
+});
+
+describe('secrets with no recognizable shape', () => {
+  // An onboarding token is 32 bare hex characters: no prefix a pattern could
+  // key on without also eating request ids and hashes.
+  const TOKEN = '0123456789abcdef0123456789abcdef';
+  const written = () => fs.readFileSync(path.join(tmpDir, jsonFiles()[0]), 'utf8');
+
+  it('scrubs a secret from argv, which the log stores', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init:oas', TOKEN, '--json'], secrets: [TOKEN] });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).not.toContain(TOKEN);
+    expect(JSON.parse(written()).meta.argv).toEqual(['init:oas', '[REDACTED]', '--json']);
+  });
+
+  it('scrubs it from every entry, wherever it turns up', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init', TOKEN], secrets: [TOKEN] });
+    debug.log('ai.text', { text: `the user ran npx restless init ${TOKEN}` });
+    debug.log('nested', { a: { b: [`x${TOKEN}y`] } });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).not.toContain(TOKEN);
+    expect(written()).toContain('x[REDACTED]y');
+  });
+
+  it('scrubs a secret learned mid-run from what was already recorded', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'login'] });
+    debug.log('early', { text: `before ${TOKEN}` });
+    debug.addSecret(TOKEN);
+    debug.log('late', { text: `after ${TOKEN}` });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).not.toContain(TOKEN);
+  });
+
+  it('refuses a value too short to scrub safely, and leaves other hex alone', async () => {
+    const debug = await freshDebug();
+    debug.init({ argv: ['node', 'api', 'init'] });
+    debug.addSecret('abc');
+    debug.addSecret(TOKEN);
+    const other = 'fedcba9876543210fedcba9876543210';
+    debug.log('request', { id: other, text: 'abc and abcdef' });
+    await debug.finalize({ exitCode: 0 });
+
+    expect(written()).toContain(other);
+    expect(written()).toContain('abc and abcdef');
   });
 });

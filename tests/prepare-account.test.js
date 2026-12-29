@@ -9,6 +9,24 @@ function tmp() {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-account-')));
 }
 
+// Both places setup creates a `.env` pass the owner-only mode, and the places
+// that add to one that exists pass none: a mode on an existing file is never
+// ours to change.
+describe('the .env setup creates', () => {
+  it('is created owner-only, and an existing one is written with no mode', async () => {
+    const { NEW_ENV_FILE } = await import('../steps/prepare-account.js');
+    expect(NEW_ENV_FILE).toEqual({ mode: 0o600 });
+    const source = fs.readFileSync(new URL('../steps/prepare-account.js', import.meta.url), 'utf8');
+    expect(source.match(/safeWriteFileSync\(envFile, [^\n]*NEW_ENV_FILE\)/g)).toHaveLength(2);
+    expect(source.match(/safeAppendFileSync\([^\n]*\)/g).join('\n')).not.toMatch(/mode|NEW_ENV_FILE/);
+    expect(source).not.toMatch(/chmod/);
+    // `key` creates one too, with the same constant and no mode of its own.
+    const bin = fs.readFileSync(new URL('../bin/restless.js', import.meta.url), 'utf8');
+    expect(bin).toContain('else safeWriteFileSync(envFile, `${line}\\n`, NEW_ENV_FILE);');
+    expect(bin).not.toMatch(/0o600|chmod/);
+  });
+});
+
 describe('existingRestlessKey', () => {
   let dir;
   beforeEach(() => { dir = tmp(); });

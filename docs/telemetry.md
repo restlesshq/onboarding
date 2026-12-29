@@ -49,7 +49,7 @@ One request per run, at the end of the run. Roughly a kilobyte.
 
 | | |
 | --- | --- |
-| Which command | `init`, `update`, `context`… Anything we don't recognize is reported as `unknown`. |
+| Which command | `init`, `init:oas`, `update`, `context`… Anything we don't recognize is reported as `unknown`. Arguments are never sent, so the token in `init <token>` and `init:oas <token>` isn't either. |
 | Which flags | Flag *names* only, from a fixed list, and only the ones that change what the CLI does. |
 | How it ended | `ok`, `error` or `interrupted`, plus the exit code and an error *code* if there was one. |
 | How long it took | Total, and a breakdown by category: AI, package installs, network, scanning, waiting on you, animation. |
@@ -70,7 +70,7 @@ value is reported as `other` rather than passed through.
 - AI prompts, AI responses, or anything a model wrote
 - error messages, stack traces, or HTTP response bodies
 - your hostname or username
-- your `RESTLESS_KEY`, setup keys, CLI tokens, or request IDs
+- your `RESTLESS_KEY`, setup keys, CLI tokens, onboarding tokens, or request IDs
 - project IDs or account IDs
 
 The two IDs are randomly generated UUIDs. The per-machine one is stored in

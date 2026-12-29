@@ -118,7 +118,7 @@ export default {
    *
    * `onReport` receives `{ edited, denied }` (absolute paths) when the run ends.
    */
-  async run(prompt, cwd, { onStatus, maxTurns = 30, onError, onReport } = {}) {
+  async run(prompt, cwd, { onStatus, maxTurns = 30, onError, onReport, readOnly = false } = {}) {
     let result = '';
     // Counts so the debug log answers "did the AI actually write?" in a
     // single line. Useful post-mortem when install-sdk later finds nothing
@@ -126,7 +126,7 @@ export default {
     // produced commentary.
     const toolCounts = { Read: 0, Glob: 0, Grep: 0, Bash: 0, Edit: 0, Write: 0, other: 0 };
     const gitRoot = getGitRoot();
-    const guard = makeToolGuard({ gitRoot, cwd, checkouts: listCheckouts(gitRoot) });
+    const guard = makeToolGuard({ gitRoot, cwd, checkouts: listCheckouts(gitRoot), readOnly });
     const editPaths = new Map(); // tool_use id -> absolute path
     const deniedIds = new Set(); // refused by the guard, or failed
     const denied = [];
@@ -134,7 +134,7 @@ export default {
       const verdict = guard(input.tool_name, input.tool_input);
       if (!verdict) return {};
       deniedIds.add(input.tool_use_id);
-      denied.push(verdict.path);
+      if (verdict.path) denied.push(verdict.path);
       debug.log('ai.tool.denied', { tool: input.tool_name, path: verdict.path, reason: verdict.owner ? 'other-checkout' : 'outside-project' });
       return {
         hookSpecificOutput: {
@@ -177,7 +177,9 @@ export default {
         prompt,
         options: {
           maxTurns,
-          allowedTools: ['Read', 'Edit', 'Glob', 'Grep', 'Bash', 'Write'],
+          // `readOnly`: a run that only looks. No shell and no writes exist for it.
+          allowedTools: readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Edit', 'Glob', 'Grep', 'Bash', 'Write'],
+          ...(readOnly && { disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'] }),
           cwd,
           // A hook, not `canUseTool`: allowedTools auto-approve and never reach
           // canUseTool, so a guard there never ran for Edit/Write/Bash.

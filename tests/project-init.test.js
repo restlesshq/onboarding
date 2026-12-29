@@ -4,7 +4,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setGitRoot } from '../lib/pathGuard.js';
-import { saveSettings } from '../lib/settings.js';
+import { loadSettings, saveSettings } from '../lib/settings.js';
 import * as mod from '../lib/project-init.js';
 
 let tmp;
@@ -509,6 +509,87 @@ describe('uploadPendingArtifacts', () => {
     const res = await mod.uploadPendingArtifacts({ rootDir: tmp, projectId: 'p-1', setupKey: 's-1', fetchImpl });
     expect(res.oas).toBe('failed');
     expect(res.endpoints).toBe(2);
+  });
+});
+
+// The server drops a base URL's doubled path from a setup upload and says so
+// in its reply (`baseUrl`, `baseUrlRemoved`). An older server sends neither.
+describe('uploadPendingArtifacts, when the server fixed the base URL', () => {
+  const doc = () => ({
+    openapi: '3.0.3',
+    servers: [{ url: 'https://pets.dev/api' }],
+    paths: { '/api/pets': { get: {} }, '/api/owners': { get: {} } },
+  });
+  const reply = (body) => ({ ok: true, status: 201, json: async () => body });
+  const FIXED = { ok: true, baseUrl: 'https://pets.dev', baseUrlRemoved: '/api', baseUrlOverlap: '' };
+
+  function writeProject({ oasFile = '.restless/openapi.json', kind = 'ai', baseUrl = 'https://pets.dev/api' } = {}) {
+    fs.mkdirSync(path.dirname(path.join(tmp, oasFile)), { recursive: true });
+    fs.writeFileSync(path.join(tmp, oasFile), JSON.stringify(doc(), null, 2));
+    saveSettings(tmp, { version: 1, apis: [
+      { id: 'a', name: 'Pets', rootDir: '.', oasFile, projectId: 'p-1', baseUrl, oasSource: { kind } },
+    ]});
+    return path.join(tmp, oasFile);
+  }
+
+  it('brings a spec we wrote into line, and the settings that go up next', async () => {
+    const file = writeProject();
+    const fetchImpl = vi.fn().mockResolvedValueOnce(reply(FIXED)).mockResolvedValue({ ok: true, status: 200 });
+    const res = await mod.uploadPendingArtifacts({ rootDir: tmp, projectId: 'p-1', setupKey: 's-1', fetchImpl });
+
+    expect(res.oas).toBe('uploaded');
+    expect(res.baseUrlFix).toEqual({ outcome: 'rewritten', oasFile: '.restless/openapi.json', removed: '/api', url: 'https://pets.dev', baseUrl: 'https://pets.dev' });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).servers).toEqual([{ url: 'https://pets.dev' }]);
+    expect(loadSettings(tmp).apis[0].baseUrl).toBe('https://pets.dev');
+    // The settings upload must not put the repeat back.
+    const settingsBody = JSON.parse(fetchImpl.mock.calls[1][1].body);
+    expect(settingsBody.settings.apis[0].baseUrl).toBe('https://pets.dev');
+  });
+
+  it("changes nothing in a spec the developer wrote, and reports it so the caller can warn", async () => {
+    const file = writeProject({ oasFile: 'docs/openapi.json', kind: 'found' });
+    const before = fs.readFileSync(file, 'utf8');
+    const fetchImpl = vi.fn().mockResolvedValueOnce(reply(FIXED)).mockResolvedValue({ ok: true, status: 200 });
+    const res = await mod.uploadPendingArtifacts({ rootDir: tmp, projectId: 'p-1', setupKey: 's-1', fetchImpl });
+
+    expect(res.baseUrlFix).toEqual({ outcome: 'not-ours', oasFile: 'docs/openapi.json', removed: '/api', baseUrl: 'https://pets.dev' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(loadSettings(tmp).apis[0].baseUrl).toBe('https://pets.dev/api');
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body).settings.apis[0].baseUrl).toBe('https://pets.dev/api');
+  });
+
+  it.each([
+    ['nothing was removed', { ok: true, baseUrl: 'https://pets.dev/api', baseUrlRemoved: '', baseUrlOverlap: '' }],
+    ['an older server, with neither field', { ok: true }],
+    ['an empty reply', {}],
+    ['a reply that is not an object', 'ok'],
+    ['a removed value that is not text', { ok: true, baseUrl: 'https://pets.dev', baseUrlRemoved: true }],
+  ])('leaves everything alone when %s', async (_name, body) => {
+    const file = writeProject();
+    const before = fs.readFileSync(file, 'utf8');
+    const fetchImpl = vi.fn().mockResolvedValueOnce(reply(body)).mockResolvedValue({ ok: true, status: 200 });
+    const res = await mod.uploadPendingArtifacts({ rootDir: tmp, projectId: 'p-1', setupKey: 's-1', fetchImpl });
+    expect(res.oas).toBe('uploaded');
+    expect(res.baseUrlFix).toBeUndefined();
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(loadSettings(tmp).apis[0].baseUrl).toBe('https://pets.dev/api');
+  });
+
+  it('still counts as uploaded when the reply has no body to read', async () => {
+    writeProject();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 201, json: async () => { throw new Error('Unexpected end of JSON input'); } })
+      .mockResolvedValue({ ok: true, status: 200 });
+    const res = await mod.uploadPendingArtifacts({ rootDir: tmp, projectId: 'p-1', setupKey: 's-1', fetchImpl });
+    expect(res).toMatchObject({ oas: 'uploaded', settings: 'uploaded' });
+  });
+
+  it('keeps a settings base URL it has no stored value to replace with', async () => {
+    writeProject();
+    const fetchImpl = vi.fn().mockResolvedValueOnce(reply({ ok: true, baseUrl: null, baseUrlRemoved: '/api' })).mockResolvedValue({ ok: true, status: 200 });
+    const res = await mod.uploadPendingArtifacts({ rootDir: tmp, projectId: 'p-1', setupKey: 's-1', fetchImpl });
+    expect(res.baseUrlFix).toMatchObject({ outcome: 'rewritten', baseUrl: null });
+    expect(loadSettings(tmp).apis[0].baseUrl).toBe('https://pets.dev/api');
   });
 });
 

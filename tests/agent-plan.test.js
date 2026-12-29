@@ -238,3 +238,79 @@ describe('buildAgentPlan', () => {
     expect(plan).not.toContain('--agent');
   });
 });
+
+// `init <token>`: started from the dashboard, whose user is already signed in.
+describe('buildAgentPlan for an onboarding session', () => {
+  let dir;
+  beforeEach(() => { dir = tmp(); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const plan = (extra = {}) => buildAgentPlan({ rootDir: dir, cli: 'restless', agent: 'Claude Code', agentSlug: 'claude', ...extra });
+
+  it('is unchanged without one', () => {
+    expect(plan({ onboarding: false })).toBe(plan());
+    expect(plan()).toContain('key --json --email <confirmed-email>');
+    expect(plan()).not.toContain('Your API is in Restless');
+  });
+
+  it('drops the email question, and renumbers the steps it was first of', () => {
+    const text = plan({ onboarding: true });
+    expect(text).not.toMatch(/email they'll sign in/);
+    expect(text).not.toContain('--email');
+    expect(text).toContain('npx restless key --json\n');
+    const stepTwo = text.slice(text.indexOf('## Step 2'), text.indexOf('## Step 3'));
+    expect(stepTwo).toMatch(/^1\. Get the project's key\./m);
+    expect(stepTwo).toMatch(/^2\. Install the SDK/m);
+    expect(stepTwo).not.toMatch(/^5\. /m);
+  });
+
+  it('ends on the done line instead of a claim link to hand over', () => {
+    const text = plan({ onboarding: true });
+    expect(text).toContain("## Step 4 - connect the project to the user's account");
+    expect(text).toContain('**You are done when it prints `Your API is in Restless`**');
+    // Still there, as what to do if the session expired on the way.
+    expect(text).toContain('If it prints a claim link instead');
+    expect(text).not.toContain('hand them a claim link');
+  });
+
+  it('tells the agent a passing verify sends a couple more requests, and only in this playbook', () => {
+    const more = 'it also sends up to two\nmore GET requests';
+    const step = (text) => text.slice(text.indexOf('## Step 3'), text.indexOf('## Step 4'));
+    expect(step(plan({ onboarding: true }))).toContain(more);
+    expect(plan()).not.toContain(more);
+    // With that paragraph out, step 3 is the one every other setup is given.
+    const stepThree = step(plan({ onboarding: true }));
+    const paragraph = stepThree.slice(stepThree.indexOf('\nWhen it reports'), stepThree.indexOf('\nA non-2xx status'));
+    expect(stepThree.replace(paragraph, '')).toBe(step(plan()));
+  });
+
+  it('never carries the token: the playbook lands in the agent\'s context', () => {
+    expect(plan({ onboarding: true })).not.toMatch(/\b[a-f0-9]{32}\b/);
+  });
+
+  it('opens by having the agent confirm the token\'s account with its user, before any step', () => {
+    const text = plan({ onboarding: true, account: 'g***@example.com' });
+    const at = text.indexOf('## First - confirm whose Restless account this is');
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(text.indexOf('## What we already know'));
+    expect(at).toBeLessThan(text.indexOf('## Step 1'));
+    const section = text.slice(at, text.indexOf('## What we already know'));
+    expect(section).toContain('the Restless account `g***@example.com`');
+    expect(section).toContain('wait\nfor them to confirm it is their account before you run or change anything');
+    expect(section).toContain("If it isn't theirs, or they don't recognize it, stop here.");
+    // The rest of the plan is the onboarding plan, unchanged.
+    expect(text.replace(section, '')).toBe(plan({ onboarding: true }));
+  });
+
+  it('has no such section without a label, or without a token', () => {
+    expect(plan({ onboarding: true })).not.toContain('## First');
+    // A label alone changes nothing: the tokenless plan asks for the email instead.
+    expect(plan({ account: 'g***@example.com' })).toBe(plan());
+  });
+
+  it('still asks an unnamed agent to name itself on the key command', () => {
+    const text = buildAgentPlan({ rootDir: dir, cli: 'restless', agent: 'your agent', onboarding: true });
+    expect(text).toContain('--agent <your-name>');
+    expect(text).not.toContain('--email');
+  });
+});

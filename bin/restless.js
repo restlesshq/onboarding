@@ -5,11 +5,14 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
 import { bold, dim, green, red, cyan, yellow, orange, brand, white, muted, ask, askYesNo, startSpinner, singleSelect, actionPicker, typeLine, typeOut, inlineStatus, waitForKey, animateLogoIn, printLogo, suppressInput, clearScreen, setLogoSubtitle, isAbortKey } from '../lib/ui.js';
 import { runAI, loadPrompt, languagePromptVars, setProvider } from '../lib/ai.js';
 import { createPlanManager } from '../lib/runner.js';
-import { resolveProjectDirs, findGitRoot, isGitIgnored } from '../lib/project.js';
+import { resolveProjectDirs, findGitRoot } from '../lib/project.js';
+import { envKeyCheck } from '../lib/env-git.js';
+import { guardSiteUrl } from '../lib/site-url.js';
+import { noteNewerVersion } from '../lib/self-update.js';
 import { countOperations } from '../lib/oas-parse.js';
 import { readSpecForUpload } from '../lib/oas-bundle.js';
 import { setGitRoot } from '../lib/pathGuard.js';
@@ -33,10 +36,12 @@ import { normalizeLanguage } from '../lib/sdk-writers/languages.js';
 import { detectStack, docsRepoMessage, noCodeMessage, stackCheckDisabled, unsupportedStackMessage } from '../lib/detect-stack.js';
 import { resolveOwningDir } from '../lib/install-target.js';
 import { apiDirKey, loadSettings, saveSettings, upsertApi, usablePrefix, formatRequestId, stripRequestIdPrefix } from '../lib/settings.js';
-import { findExistingEnvFile, existingRestlessKey, replaceRestlessKey } from '../steps/prepare-account.js';
+import { envFileForKey, existingRestlessKey, replaceRestlessKey, NEW_ENV_FILE } from '../steps/prepare-account.js';
 import { generateWriteKey, ensureProject, hashWriteKey, loadProjectCreds, pollForLandedLog, rememberSetupEmail, saveSetupEmail, stageForClaim } from '../lib/project-init.js';
 import { normalizeBaseUrl, parseStatus, describeDiagnosis, diagnoseFromHeaders, splitCurlIncludeOutput, fixContext } from '../lib/test-diagnosis.js';
-import { checkOasServers, guessBaseUrl, isPlausibleBaseUrl } from '../lib/base-url.js';
+import { checkOasServers, isPlausibleBaseUrl } from '../lib/base-url.js';
+import { baseUrlForGuide } from '../steps/find-base-url.js';
+import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { safeWriteFileSync, safeAppendFileSync } from '../lib/pathGuard.js';
 import { fatalError, isFatalExit } from '../lib/errors.js';
 import { claudeSignedOut } from '../lib/claude-auth.js';
@@ -51,11 +56,23 @@ import { renderReport, renderJson, summarize } from '../lib/timings-report.js';
 import { runFeedback, FEEDBACK_FLAGS } from '../lib/feedback.js';
 import { isInitCli, runInitCli } from '../steps/init-cli.js';
 import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
+import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
+import { secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
+import {
+  openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed, initTokenOrExit,
+  welcomeNotes,
+} from '../steps/init-token.js';
+
+// One line on stderr when a newer version exists. Nothing is fetched or run.
+await noteNewerVersion();
 
 // Initialize debug capture FIRST, before anything else writes to stdout -
 // the stream wrappers need to be in place to record the welcome screen.
-const debugEnabled = debug.init({ argv: process.argv });
+// The onboarding token is a secret that arrives as a plain argument, and the
+// debug log stores argv. It is handed over here so the log never holds it.
+const debugEnabled = debug.init({ argv: process.argv, secrets: secretsFromArgv(process.argv) });
 debug.attachExitHandlers();
+guardSiteUrl();
 // A run that fails offers to send its log to the team on the way out.
 bugReport.install();
 
@@ -166,6 +183,7 @@ function _surfaceFatal(err) {
   const message = err?.message ? String(err.message) : String(err);
   const stack = err?.stack ? String(err.stack).split('\n').slice(0, 4) : [];
   try {
+    if (err?.code === 'EOUTSIDEROOT') fatalError(message);
     fatalError(`Unexpected error: ${message}`, stack);
   } catch (e) {
     // fatalError throws FatalExit by design - swallow so the handler
@@ -524,6 +542,7 @@ function printHelp() {
     ['init', 'Set up Restless here: scan your code, install the SDK, wire it in'],
     ['init:cli', 'Add a feedback command to your own CLI, so its users can reach you'],
     [INIT_EVENTS, 'Set up MCP Events: declare event types and scaffold restlessEmit()'],
+    [`${INIT_OAS} <token>`, 'Upload just your OpenAPI file, with the command your dashboard gives you'],
     ['context', 'Read this repo and teach the AI how your API is meant to be used'],
     ['debug <request-id>', 'Inspect a request, ask AI about it, or have it fixed for you'],
     ['feedback <request-id>', "Tell an API's maintainers what was confusing, missing, or broken"],
@@ -586,6 +605,12 @@ function printHelp() {
     console.log(`    ${cyan(name.padEnd(eventsWidth))}  ${dim(hint)}`);
   }
   console.log('');
+  console.log(`  ${bold('Flags for')} ${cyan(INIT_OAS)}`);
+  const oasWidth = Math.max(...OAS_FLAGS.map(([name]) => name.length));
+  for (const [name, hint] of OAS_FLAGS) {
+    console.log(`    ${cyan(name.padEnd(oasWidth))}  ${dim(hint)}`);
+  }
+  console.log('');
   console.log(`  ${bold('Flags for')} ${cyan('feedback')}`);
   const feedbackWidth = Math.max(...FEEDBACK_FLAGS.map(([name]) => name.length));
   for (const [name, hint] of FEEDBACK_FLAGS) {
@@ -601,8 +626,13 @@ function printHelp() {
   }
   console.log('');
   console.log(`  ${dim('New here? Run')} ${cyan(`npx ${CLI_NAME} init`)} ${dim('to get started.')}`);
+  console.log(`  ${dim('Signed in to the dashboard? It gives you')} ${cyan(`npx ${CLI_NAME} init <token>`)}${dim(', which skips the sign-in here.')}`);
   console.log('');
 }
+
+// The token `init <token>` was given, if any. Without one, `init` is exactly
+// the command it has always been.
+const onboardingToken = await initTokenOrExit(process.argv);
 
 if (command === '--version' || command === '-v' || command === 'version') {
   console.log(readVersion());
@@ -624,6 +654,14 @@ if (command === '--version' || command === '-v' || command === 'version') {
   setLogoSubtitle(`npx ${CLI_NAME} ${INIT_EVENTS}`);
   const code = await runInitEvents();
   await debug.flushAndExit(code);
+} else if (isInitOas(process.argv)) {
+  // ── npx restless init:oas <token> (also `init oas`) ────────────────────
+  // Ahead of the agent branch below: this command never hands over a
+  // playbook. It edits no code, so it does the whole job itself, under an
+  // agent or not. Everything lives in `steps/init-oas.js`.
+  setLogoSubtitle(`npx ${CLI_NAME} ${INIT_OAS}`);
+  const code = await runInitOas({ deps: { hasClaude, hasCodex, hasCodexAuth } });
+  await debug.flushAndExit(code);
 } else if (
   (command === 'init' || command === 'setup' || command === 'supercharge') &&
   isAgent() &&
@@ -637,6 +675,10 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // restores the old behaviour for CI and for agents that would rather
   // delegate the whole thing.
   const { rootDir: agentRoot } = resolveProjectDirs(process.cwd());
+
+  // `init <token>`: checked first, so an expired command stops before the
+  // agent is handed a playbook it can't finish.
+  const planSession = onboardingToken ? await openOnboardingOrExit(onboardingToken) : null;
 
   // Same gate the interactive path applies in generate-oas, checked here too
   // because this branch hands over a playbook and exits without ever reaching
@@ -683,14 +725,21 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // that to ask the reader to identify itself, so the next command it runs
   // can report a name instead of a blank.
   const agentSlug = detectAgent();
+
+  // It is `login`, several commands from now, that claims: the token waits
+  // outside the repo until then. False means the playbook ends on a claim link.
+  const tokenKept = keepTokenForLogin(planSession, agentRoot, onboardingToken);
+
   console.log(buildAgentPlan({
     rootDir: agentRoot,
     cli: CLI_NAME,
     agent: agentLabel(agentSlug),
     agentSlug,
     languages: agentLanguages,
+    onboarding: tokenKept,
+    account: planSession?.account,
   }));
-  debug.log('init.agent-plan', { agent: agentSlug, rootDir: agentRoot });
+  debug.log('init.agent-plan', { agent: agentSlug, rootDir: agentRoot, onboarding: tokenKept });
   await debug.flushAndExit(0);
 
 } else if (command === 'init' || command === 'setup' || command === 'supercharge') {
@@ -701,6 +750,10 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // The account the welcome screen signed in as, carried to the claim step so
   // that is the account the project lands on, whatever else rewrote the cache.
   let welcomeSessionToken = null;
+  // `init <token>`: the dashboard's onboarding session. The project is claimed
+  // into that account at the end, so there is no sign-in here and no claim
+  // link, and each step's progress shows on the onboarding page.
+  const onboarding = onboardingToken ? await openOnboardingOrExit(onboardingToken) : null;
 
   // ── Welcome screen ────────────────────────────────────────────────────
   // Clear viewport + scrollback so the welcome starts at the top of the
@@ -742,12 +795,13 @@ if (command === '--version' || command === '-v' || command === 'version') {
   await typeLine(`  ${bold('Ready to supercharge your API?')}`);
   console.log('');
 
+  await welcomeNotes(onboarding);
   // Boxed CTA: the focal point of the welcome. The trailing ⏎ pulses while
   // we wait for input, so we hide the native blinking cursor - one cue
   // instead of two. Box, label, and ⏎ all use the brand blue so the
   // call to action ties back to the logo. Someone already signed in from an
   // earlier run skips the browser, so the button only promises it otherwise.
-  const ctaText = loadAccountToken()
+  const ctaText = onboarding || loadAccountToken()
     ? 'Press ENTER to get started'
     : 'Press ENTER to connect via GitHub';
   const boxBody = `  ${ctaText}  ⏎  `;
@@ -818,7 +872,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // ENTER: sign in, then continue normal setup.
   // Clear the viewport + scrollback so the welcome doesn't linger.
   clearScreen();
-  if (welcomeKey === '\r' || welcomeKey === '\n') {
+  if (!onboarding && (welcomeKey === '\r' || welcomeKey === '\n')) {
     const session = await signIn({
       pressed: true,
       note: [
@@ -1130,7 +1184,9 @@ if (command === '--version' || command === '-v' || command === 'version') {
   plan.pin();
   setupInProgress = true;
 
-  const { setSpinner } = plan;
+  // With an onboarding session, the spinner also feeds the dashboard's page.
+  const setSpinner = guidedSpinner(onboarding, plan.setSpinner);
+  onboarding?.status('Mapping your API', 10, { creepTo: 39 });
 
   // Step 1: Generate OAS file - always run so the user sees the intro screen,
   // even on re-runs where an OAS already exists. generateOas decides internally
@@ -1181,11 +1237,12 @@ if (command === '--version' || command === '-v' || command === 'version') {
   //   2. Configure SDK
   // The source-file edit in Configure SDK still triggers a watcher restart
   // that picks up the just-written .env from step 1.
+  onboarding?.status('Installing the SDK', 40, { creepTo: 69 });
   await installSdk({
     ctx,
     update: plan.makeUpdater(1),
     setSpinner,
-    prepareAccountStep: () => prepareAccount({ ctx, update: plan.makeUpdater(1), setSpinner }),
+    prepareAccountStep: () => prepareAccount({ ctx, update: plan.makeUpdater(1), setSpinner, onboarding }),
   });
   debug.log('setup-context-after-install', redactSetupContext(ctx));
 
@@ -1242,6 +1299,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   // Step 3: Test your setup (auto-detect the server, confirm the SDK sees
   // requests, and offer an AI fix loop when it doesn't).
+  onboarding?.status('Testing your setup', 70, { creepTo: 89 });
   const tested = await testSetup({
     packageDir,
     rootDir,
@@ -1261,7 +1319,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   if (tested?.setupKey) ctx.setupKey = tested.setupKey;
 
   // Step 4: Set up account (log in + upload OAS specs).
-  await setupAccount({
+  const account = await setupAccount({
     rootDir,
     apiRootDir: oasResult.apiRootDir,
     update: plan.makeUpdater(3),
@@ -1270,9 +1328,14 @@ if (command === '--version' || command === '-v' || command === 'version') {
     projectId: ctx.projectId,
     setupKey: ctx.setupKey,
     sessionToken: welcomeSessionToken,
+    onboarding,
   });
 
   setupInProgress = false;
+
+  // A slug means the project has an owner, whether the session claimed it or
+  // the claim-link fallback did.
+  if (onboarding && account?.slug) printDone(account.slug);
 
 } else if (command === 'guide') {
   // ── npx restless guide [oas|sdk|<language>] ────────────────────────────
@@ -1285,13 +1348,8 @@ if (command === '--version' || command === '-v' || command === 'version') {
     const { rootDir: guideRoot, packageDir: guidePkgDir } = resolveProjectDirs(process.cwd());
     const guideSettings = loadSettings(guideRoot);
     const guideApi = guideSettings.apis?.[0];
-    // Same deterministic base-URL guess the guided flow prefolds into its
-    // user prompt - deploy manifests, env templates, the README. Handing the
-    // agent a vetted candidate is what keeps localhost out of servers[0].url.
-    const guess = guideApi?.baseUrl ? null : guessBaseUrl({ dirs: [guidePkgDir, guideRoot] });
-    const domainInstruction = guess
-      ? `${guess.url} (deterministic guess from ${guess.source} - verify it against the code; if it's wrong and you can't confirm the real public URL, ask the user)`
-      : '(unknown. Ask the user for the API\'s PUBLIC base URL - never put localhost, 127.0.0.1, or a dev port in servers[0].url. If the user confirms no public URL exists, use a relative mount path like "/" instead)';
+    // The same search the guided flow runs. See `baseUrlForGuide`.
+    const domainInstruction = guideApi?.baseUrl ? '' : await baseUrlForGuide([guidePkgDir, guideRoot], guideRoot);
     // The prompt is normally rendered with values the guided run has already
     // worked out. Here the agent is the one who works them out, so the
     // placeholders that would carry them become instructions instead.
@@ -1400,7 +1458,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // Reuse a key that's already on disk rather than minting a second one for
   // the same project - a re-run that swaps the key underneath a running
   // server sends its logs to a project nobody is looking at.
-  const existingEnvFile = findExistingEnvFile(apiDir, keyRoot);
+  const existingEnvFile = envFileForKey(apiDir, keyRoot);
   const existingKey = existingEnvFile ? existingRestlessKey(existingEnvFile) : null;
   let apiKey = existingKey || generateWriteKey();
 
@@ -1438,7 +1496,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
     envFile = existingEnvFile || path.join(apiDir, '.env');
     const line = `RESTLESS_KEY=${apiKey}`;
     if (existingEnvFile) safeAppendFileSync(envFile, `\n${line}\n`);
-    else safeWriteFileSync(envFile, `${line}\n`);
+    else safeWriteFileSync(envFile, `${line}\n`, NEW_ENV_FILE);
   } else if (existingKey) {
     envFile = existingEnvFile;
   }
@@ -1446,10 +1504,11 @@ if (command === '--version' || command === '-v' || command === 'version') {
   const rel = envFile ? path.relative(keyPkgDir, envFile) : null;
   // Whether a naive `git add -A` would stage the key. true = safe, false =
   // it would, null = no git here so the question doesn't apply.
-  const envIgnoredByGit = envFile ? isGitIgnored(envFile, keyRoot) : null;
+  const envGit = envKeyCheck(envFile, keyRoot, rel);
+  const envIgnoredByGit = envGit.ignored;
   if (asJson) {
     const payload = {
-      ok: true, projectId, envFile: rel, envIgnoredByGit,
+      ok: true, projectId, envFile: rel, envIgnoredByGit, ...envGit.json,
       reusedExistingKey: !!existingKey && !replacedStaleKey,
       reusedProject: !!reusedProject,
       ...(recoveredProject && { recoveredProject: true }),
@@ -1483,13 +1542,15 @@ if (command === '--version' || command === '-v' || command === 'version') {
         ? `  ${green('✓')} ${cyan(`npx ${CLI_NAME} login`)} will link this project to ${bold(setupEmail)}.`
         : `  ${yellow('!')} Couldn't record ${bold(setupEmail)}. The claim link from ${cyan(`npx ${CLI_NAME} login`)} still works.`);
     }
-    if (envIgnoredByGit === false) {
-      console.log(`  ${yellow('!')} ${bold(rel)} is ${bold('not')} ignored by git - add it to ${bold('.gitignore')} before you commit.`);
-    }
     console.log('');
     console.log(dim(`  Keep this key out of source control. Restart your server so it picks it up.`));
     console.log('');
+    for (const line of envGit.lines) console.log(line);
+    if (envGit.lines.length) console.log('');
   }
+  // In a setup the dashboard started (`init <token>`), each command the agent
+  // runs moves the onboarding page along.
+  projectRegistered(keyRoot, result);
   await debug.flushAndExit(0);
 
 } else if (command === 'register') {
@@ -1517,8 +1578,8 @@ if (command === '--version' || command === '-v' || command === 'version') {
   try {
     oasText = fs.readFileSync(oasAbs, 'utf8');
     oasDoc = JSON.parse(oasText);
-  } catch (err) {
-    console.log(red(`\n  ✗ ${oasFlag} is not valid JSON: ${err.message}\n`));
+  } catch {
+    console.log(red(`\n  ✗ ${oasFlag} is not valid JSON.\n`));
     console.log(dim('  Fix the spec and re-run - the SDK and the dashboard both parse this file.\n'));
     debug.reportAfterRetry();
     await debug.flushAndExit(1);
@@ -1602,6 +1663,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   }
   console.log(`  ${dim(`.restless/settings.json now points at ${oasRel}. Commit .restless/ with your code.`)}`);
   console.log('');
+  postProgress(regRoot, `OpenAPI file ready (${ops} endpoint${ops === 1 ? '' : 's'})`, 35);
   await debug.flushAndExit(0);
 
 } else if (command === 'verify') {
@@ -1621,7 +1683,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   let raw = null;
   try {
-    raw = execSync(`curl -i -sS --max-time 10 ${JSON.stringify(target)}`, {
+    raw = execFileSync('curl', ['-g', '--proto', '=http,https', '--proto-redir', '=http,https', '-i', '-sS', '--max-time', '10', '--url', target], {
       encoding: 'utf8', timeout: 12000, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch {
@@ -1709,6 +1771,9 @@ if (command === '--version' || command === '-v' || command === 'version') {
     });
     debug.reportAfterRetry();
   }
+  // Only a pass is news for the onboarding page: a failing check is one the
+  // agent is about to fix and run again.
+  if (result.ok) await verifyPassed(resolveProjectDirs(process.cwd()).rootDir, base, target);
   await debug.flushAndExit(result.ok ? 0 : 1);
 
 } else if (command === 'login' || command === 'claim') {
@@ -1741,6 +1806,10 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // settings), which is exactly how the agent flow used to end.
   // Legacy creds files kept the write key in plaintext rather than its hash.
   const writeKeyHash = creds.apiKeyHash || (creds.apiKey ? hashWriteKey(creds.apiKey) : null);
+  // Set when this setup began as `init <token>` from the dashboard: the token
+  // was kept for this moment, and claims the project with no link to open.
+  const loginSession = resumeSession(loginRoot);
+  loginSession?.status('Uploading to Restless', 92);
   let artifacts;
   let setupKey;
   try {
@@ -1757,6 +1826,15 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // Only once staging fully succeeded: after a claim the server refuses staged uploads, so linking
   // early or after a failed upload lets the dashboard claim a project without its spec or settings.
   const stagingFailed = artifacts.oas === 'failed' || artifacts.settings === 'failed';
+  if (!asJson) for (const line of describeBaseUrlFix(artifacts.baseUrlFix)) console.log(line);
+
+  // A setup that began as `init <token>` claims through the dashboard's
+  // session. Anything short of a claim carries on to the claim link below.
+  const viaSession = await claimAtLogin({
+    session: loginSession, artifacts, rootDir: loginRoot, projectId: entry.projectId, setupKey, writeKeyHash, asJson,
+  });
+  if (viaSession.exitCode !== undefined) await debug.flushAndExit(viaSession.exitCode);
+  setupKey = viaSession.setupKey;
   const emailLinked = !creds.setupEmail || artifacts.oas === 'claimed' ? null
     : stagingFailed ? false
     : await saveSetupEmail({ projectId: entry.projectId, setupKey, email: creds.setupEmail });
@@ -1784,6 +1862,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // Short form of `/login?token=<token>`; the site redirects it there.
   // People retype this out of a terminal, so keep it as short as possible.
   const loginUrl = `${SITE_URL}/init/${token}`;
+  loginSession?.handOff();
   if (asJson) {
     console.log(JSON.stringify({
       ok: true, loginUrl, projectId: entry.projectId, uploads: artifacts,

@@ -7,7 +7,9 @@ import { loadSettings } from '../lib/settings.js';
 import { SITE_URL, CLI_NAME } from '../lib/config.js';
 import { isInteractive } from '../lib/env.js';
 import { hashWriteKey, stageForClaim } from '../lib/project-init.js';
+import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { claimWithSession } from '../lib/context-auth.js';
+import { claimThroughSession, fallbackReason, OWNED_LINE, ONBOARDING_URL } from '../lib/onboarding-session.js';
 import * as debug from '../lib/debug.js';
 
 function openBrowser(url) {
@@ -96,7 +98,9 @@ function pickApiEntry(settings, apiRootDir) {
 /** Who has the project now and what to do next: the end of both claim paths. */
 function claimedLines({ email, slug }) {
   return [
-    `  ${green('✓')} Logged in as ${bold(email)}.`,
+    // A claim through the dashboard's onboarding session names no email: the
+    // account is whoever was signed in there.
+    ...(email ? [`  ${green('✓')} Logged in as ${bold(email)}.`] : []),
     `  ${green('✓')} Project claimed: ${cyan(`${SITE_URL}/api/${slug}`)}`,
     '',
     '',
@@ -110,6 +114,19 @@ function claimedLines({ email, slug }) {
   ];
 }
 
+/**
+ * What a guided `init <token>` says when it had no OpenAPI file to upload and
+ * so did not claim: what happened, what to do, and that the command is still
+ * good. The claim is the only thing that uses a token up, and it was not sent.
+ */
+export const NO_SPEC_LINES = (oasFile) => [
+  `  ${red('✗')} No OpenAPI file was uploaded, so this project was not connected to your account.`,
+  `  ${dim(oasFile ? `${oasFile} is on record for this API, but the file isn't there.` : 'This setup has no OpenAPI file on record.')}`,
+  '',
+  `  Run the same command again. Step 1 finds your OpenAPI file, or writes one from your code.`,
+  `  ${dim(`This run did not use the command up. If it has expired by then, get a new one at ${ONBOARDING_URL}`)}`,
+];
+
 export default async function setupAccount({
   rootDir,
   apiRootDir,
@@ -120,6 +137,9 @@ export default async function setupAccount({
   setupKey,
   sessionToken = null,
   claimWaitMs = CLAIM_WAIT_MS,
+  // The dashboard's onboarding session, when setup was started with
+  // `init <token>`. The claim goes through it instead of a sign-in.
+  onboarding = null,
 }) {
   // ── Sub 0: Upload OpenAPI specs ─────────────────────────────────
   // Stage everything the server needs BEFORE the user logs in, so the
@@ -140,6 +160,7 @@ export default async function setupAccount({
     : [dim('  No local OpenAPI spec found to upload.')],
   });
 
+  onboarding?.status('Uploading to Restless', 90);
   setSpinner?.('Uploading OpenAPI spec');
   let artifacts;
   try {
@@ -175,7 +196,7 @@ export default async function setupAccount({
   // to `?error=already_claimed`, the SetupToken was never marked done,
   // and the poll waited forever. So stop here instead, and say what
   // actually happened.
-  if (artifacts.oas === 'claimed') {
+  const alreadyClaimed = () => {
     update({ status: 'done', sub: { 0: 'done', 1: 'done' }, message: [
       `  ${green('✓')} ${bold('This project is already claimed')} - your account has it.`,
       '',
@@ -187,6 +208,23 @@ export default async function setupAccount({
       `  ${dim('Everything else in this run (SDK, key, wiring) is applied and ready.')}`,
     ]});
     debug.log('setup-account.already-claimed', { projectId, hasLocalOas });
+    // This token claimed nothing, and its page is waiting one step short of
+    // done. Tell it why nothing more is coming.
+    onboarding?.handOff(OWNED_LINE);
+    return { apiKey };
+  };
+  if (artifacts.oas === 'claimed') return alreadyClaimed();
+
+  // ── From the dashboard, and no spec went up: don't claim ────────
+  // The spec is the point of a project the dashboard's command sets up: its
+  // page says the OpenAPI file is in once the project is claimed. A failed
+  // upload stopped above. With no file to upload at all (`none`) the claim
+  // would go through and that sentence would be false, so the token is not
+  // spent on it - the rule `init:oas` and an agent's `login` already follow.
+  // Nothing was claimed, so the same command still works: say so.
+  if (onboarding && artifacts.oas !== 'uploaded') {
+    update({ status: 'failed', message: NO_SPEC_LINES(oasFile) });
+    debug.markUnfinished('there was no OpenAPI file to upload, so the project was not connected');
     return { apiKey };
   }
 
@@ -208,6 +246,8 @@ export default async function setupAccount({
       : 'Mapped your API'}`,
     `    ${green('✓')} Installed and wired the Restless SDK`,
     hasLocalOas ? `    ${green('✓')} Uploaded ${bold(oasFile)}` : null,
+    // The dashboard dropped a doubled path from the base URL. See `applyStoredOverlap`.
+    ...describeBaseUrlFix(artifacts.baseUrlFix).map((line) => `  ${line}`),
   ].filter(Boolean);
 
   // ── Sub 1, signed in: claim with the welcome screen's session ──
@@ -215,10 +255,43 @@ export default async function setupAccount({
   // claim goes to that account directly, with no second browser trip. Any
   // failure (expired session, server trouble) falls through to the claim link
   // below, which is what every run did before sign-in moved up front.
+  //
+  // Started from the dashboard (`init <token>`), the claim goes through that
+  // onboarding session instead, into the account signed in there. A session
+  // that can't take it (expired, or spent on another project) falls through
+  // to the claim link as well. The cached sign-in is deliberately not tried
+  // in between: it may be a different account from the dashboard's.
   setSpinner?.('Claiming your project');
-  const direct = await claimWithSession({ projectId, setupKey, token: sessionToken });
+  let direct;
+  if (onboarding) {
+    onboarding.status('Connecting to your account', 97);
+    const claim = await claimThroughSession({
+      session: onboarding, rootDir, apiRootDir, projectId, setupKey,
+      writeKeyHash: apiKey ? hashWriteKey(apiKey) : null,
+    });
+    if (claim.outcome === 'already-claimed') {
+      setSpinner?.('');
+      return alreadyClaimed();
+    }
+    if (claim.outcome === 'unstaged') {
+      // The setup key was renewed and the spec didn't make it back up under
+      // the new one. Nothing was claimed, and a link now would claim a
+      // project with no spec, so stop the way a failed upload does above.
+      setSpinner?.('');
+      update({ status: 'failed', message: [`  ${red('✗')} ${claim.error}`] });
+      debug.markUnfinished("we couldn't upload your spec to claim the project");
+      return { apiKey };
+    }
+    // A renewed key is the live one: the claim link below must use it.
+    if (claim.setupKey) setupKey = claim.setupKey;
+    direct = claim.outcome === 'claimed'
+      ? { ok: true, email: '', slug: claim.slug }
+      : { ok: false, reason: claim.reason, status: claim.status };
+  } else {
+    direct = await claimWithSession({ projectId, setupKey, token: sessionToken });
+  }
   setSpinner?.('');
-  debug.log('setup-account.direct-claim', { ok: direct.ok, reason: direct.reason });
+  debug.log('setup-account.direct-claim', { ok: direct.ok, reason: direct.reason, onboarding: !!onboarding });
   if (direct.ok) {
     update({ sub: { 0: 'done', 1: 'done' }, status: 'done', message: [
       ...celebrationBanner(`🎉  ${bold('Setup complete')}: your API is on Restless`),
@@ -266,6 +339,15 @@ export default async function setupAccount({
   // Short form of `/login?token=<token>`; the site redirects it there.
   // People retype this out of a terminal, so keep it as short as possible.
   const loginUrl = `${SITE_URL}/init/${token}`;
+  // With an onboarding session, getting here means it wouldn't take the
+  // claim. The link takes over, so tell the page where to look.
+  onboarding?.handOff();
+  // And tell the person at the terminal why a setup that began on their
+  // dashboard ends on a link after all. Mid-run there was nowhere to say it:
+  // the step tree owns the screen.
+  const whyLink = onboarding
+    ? [`  ${dim(`Your dashboard couldn't connect this by itself: ${fallbackReason(direct)}.`)}`, '']
+    : [];
 
   // Non-interactive (agent / CI): claiming the project is a human action -
   // it needs a browser login that no one is here to complete, and the auth
@@ -277,6 +359,7 @@ export default async function setupAccount({
       uploadDoneLine,
       uploadDoneLine ? '' : null,
       `  ${green('✓')} SDK is installed and your spec is uploaded.`,
+      ...whyLink,
       `  Claim your project on Restless when you're ready (opens a browser login):`,
       '',
       `    ${cyan(loginUrl)}`,
@@ -295,6 +378,7 @@ export default async function setupAccount({
     '',
     ...recap,
     '',
+    ...whyLink,
     `  ${green(bold('❯ Press Enter to open your browser and log in'))}`,
     '',
     dim('  Didn’t open? Paste this link instead:'),

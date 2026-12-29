@@ -142,13 +142,25 @@ describe('pushOas', () => {
     const res = await pushOas({
       rootDir: tmp, oasFile: '.restless/openapi.json', projectId: 'p-1', token: 'tok',
     });
-    expect(res).toEqual({ ok: true, endpoints: 1 });
+    expect(res).toEqual({ ok: true, endpoints: 1, baseUrlOverlap: '' });
     const body = JSON.parse(fetchSpy.mock.calls[0][1].body);
     expect(body.token).toBe('tok');
     expect(body.setup_key).toBeUndefined();
     expect(body.format).toBe('json');
     expect(fetchSpy.mock.calls[0][0]).toContain('/api/projects/p-1/oas');
     fetchSpy.mockRestore();
+  });
+
+  it('passes on a doubled path the server noticed and left in place, and changes nothing itself', async () => {
+    // A push to a claimed project is stored exactly as sent. The reply's
+    // `baseUrlOverlap` is a hint to warn from.
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true, status: 200, json: async () => ({ ok: true, endpoints: 1, baseUrl: 'https://pets.dev/api', baseUrlRemoved: '', baseUrlOverlap: '/api' }),
+    });
+    const before = fs.readFileSync(path.join(tmp, '.restless', 'openapi.json'), 'utf8');
+    const res = await pushOas({ rootDir: tmp, oasFile: '.restless/openapi.json', projectId: 'p-1', token: 'tok' });
+    expect(res).toEqual({ ok: true, endpoints: 1, baseUrlOverlap: '/api' });
+    expect(fs.readFileSync(path.join(tmp, '.restless', 'openapi.json'), 'utf8')).toBe(before);
   });
 
   it('marks an auth rejection as expired so the caller can clear the cache', async () => {

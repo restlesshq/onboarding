@@ -8,6 +8,13 @@ import { generateWriteKey, ensureProject } from '../lib/project-init.js';
 import * as debug from '../lib/debug.js';
 
 /**
+ * A `.env` this CLI creates holds a live key, so only its owner may read it.
+ * The mode applies when the file is created and at no other time: one that
+ * already exists keeps whatever permissions its owner gave it.
+ */
+export const NEW_ENV_FILE = { mode: 0o600 };
+
+/**
  * Find a real `.env` (or `.env.local`) regular file, searching from
  * `apiDir` up to `rootDir` (the repo / git root) inclusive. In a monorepo
  * the API code lives in e.g. `packages/api` but the `.env` is usually at
@@ -29,6 +36,10 @@ export function findExistingEnvFile(apiDir, rootDir = apiDir) {
     for (const name of ['.env', '.env.local']) {
       const p = path.join(dir, name);
       try {
+        // A link is never taken as the env file: `.env.local -> ~/.zshrc`
+        // or `.env -> package.json` would have the key appended to a file
+        // that is not an env file, in the repo or out of it.
+        if (fs.lstatSync(p).isSymbolicLink()) continue;
         if (fs.statSync(p).isFile()) return p;
       } catch {}
     }
@@ -40,6 +51,26 @@ export function findExistingEnvFile(apiDir, rootDir = apiDir) {
     dir = parent;
   }
   return null;
+}
+
+/**
+ * The env file a key will go to, checked before anything is registered: the
+ * existing file (`findExistingEnvFile`), or null when a new `.env` will be
+ * made next to the API code. When that new `.env` would be written through a
+ * link, this throws: found after registering, it left a project nobody had
+ * the key to.
+ */
+export function envFileForKey(apiDir, rootDir = apiDir) {
+  const existing = findExistingEnvFile(apiDir, rootDir);
+  if (existing) return existing;
+  const target = path.join(apiDir, '.env');
+  let link = false;
+  try { link = fs.lstatSync(target).isSymbolicLink(); } catch {}
+  if (!link) return null;
+  const err = new Error(`${path.relative(path.resolve(rootDir), target) || '.env'} is a link, and Restless does not write a key through a link. Make it a real file, or remove it, and run this again. Nothing was registered and nothing was written.`);
+  // Printed as it is, like every refusal to leave the repo (see bin's `_surfaceFatal`).
+  err.code = 'EOUTSIDEROOT';
+  throw err;
 }
 
 /**
@@ -82,6 +113,62 @@ export function replaceRestlessKey(envPath, newKey) {
 }
 
 /**
+ * The project and write key for the API in `apiDir`, with `RESTLESS_KEY` on
+ * disk. The promptless core of registration, for callers with nobody to ask
+ * where the key should go (`init:oas`).
+ *
+ * A key already in `.env` is reused only when this machine can prove which
+ * project it belongs to. Re-registering an unproven key mints a project that
+ * ingress will never route the key's uploads to, so an unrecognized key is
+ * replaced with a fresh one instead. Same rule as `npx restless key`.
+ *
+ * Returns `{ apiKey, projectId, setupKey, envFile, createdEnvFile,
+ * reusedKey, replacedStaleKey, claimed }`. Throws when registration fails.
+ */
+export async function provisionProjectKey({ rootDir, apiRootDir, apiDir, agent, source, fetchImpl = fetch }) {
+  const existingEnvFile = envFileForKey(apiDir, rootDir);
+  const existingKey = existingEnvFile ? existingRestlessKey(existingEnvFile) : null;
+  let apiKey = existingKey || generateWriteKey();
+  let replacedStaleKey = false;
+
+  let result = null;
+  if (existingKey) {
+    result = await ensureProject({ rootDir, apiRootDir, apiKey, agent, source, registerUnknown: false, fetchImpl });
+    if (!result) {
+      apiKey = generateWriteKey();
+      replacedStaleKey = true;
+    }
+  }
+  if (!result) result = await ensureProject({ rootDir, apiRootDir, apiKey, agent, source, fetchImpl });
+
+  let envFile = existingEnvFile;
+  let createdEnvFile = false;
+  if (replacedStaleKey) {
+    replaceRestlessKey(existingEnvFile, apiKey);
+  } else if (!existingKey) {
+    const line = `RESTLESS_KEY=${apiKey}`;
+    if (existingEnvFile) {
+      safeAppendFileSync(existingEnvFile, `\n${line}\n`);
+    } else {
+      envFile = path.join(apiDir, '.env');
+      safeWriteFileSync(envFile, `${line}\n`, NEW_ENV_FILE);
+      createdEnvFile = true;
+    }
+  }
+
+  return {
+    apiKey,
+    projectId: result.projectId,
+    setupKey: result.setupKey,
+    envFile,
+    createdEnvFile,
+    reusedKey: !!existingKey && !replacedStaleKey,
+    replacedStaleKey,
+    claimed: !!result.claimed,
+  };
+}
+
+/**
  * Sub 0 of Step 2. Generates the project's write key, registers the
  * project with the metrics/site backend, and writes `RESTLESS_KEY` to
  * `.env`. The OAS upload is deferred to step 4 (Set up account → Upload
@@ -92,7 +179,7 @@ export function replaceRestlessKey(envPath, newKey) {
  * --watch) will restart once - and that restart will already see
  * `RESTLESS_KEY` in `.env`.
  */
-export default async function prepareAccount({ ctx, update, setSpinner }) {
+export default async function prepareAccount({ ctx, update, setSpinner, onboarding = null }) {
   const { packageDir, rootDir, apiRootDir, apiDir } = ctx;
   const apiDirRel = path.relative(packageDir, apiDir) || '.';
 
@@ -100,7 +187,7 @@ export default async function prepareAccount({ ctx, update, setSpinner }) {
   // root (a monorepo usually keeps its .env at the root, not in
   // packages/<api>). Reuse it if found; otherwise create one next to the API
   // code. Bounded at rootDir so we never touch env files outside the repo.
-  const existingEnvFile = findExistingEnvFile(apiDir, rootDir);
+  const existingEnvFile = envFileForKey(apiDir, rootDir);
   let envFile = existingEnvFile || path.join(apiDir, '.env');
   let envRelative = path.relative(packageDir, envFile);
 
@@ -140,6 +227,9 @@ export default async function prepareAccount({ ctx, update, setSpinner }) {
     ].filter(Boolean));
   }
   debug.log('prepare-account.project', { projectId, reused: !!reusedProject });
+  // `init <token>`: the dashboard's page learns which project this is now,
+  // so the test requests of the step after next show up on it as they land.
+  onboarding?.nameProject({ projectId, setupKey });
 
   setSpinner('');
 
@@ -220,7 +310,7 @@ export default async function prepareAccount({ ctx, update, setSpinner }) {
     if (existingEnvFile) {
       safeAppendFileSync(envFile, `\n${appendLine}\n`);
     } else {
-      safeWriteFileSync(envFile, `${appendLine}\n`);
+      safeWriteFileSync(envFile, `${appendLine}\n`, NEW_ENV_FILE);
       createdEnvFile = true;
     }
     update({ sub: { 0: 'done', 1: 'done' }, activeSub: 2, message: [

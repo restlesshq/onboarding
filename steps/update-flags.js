@@ -5,7 +5,7 @@ import { CLI_NAME } from '../lib/config.js';
 import { readFlag } from '../lib/args.js';
 import { getCliToken } from '../lib/cli-token.js';
 import { syncProject } from '../lib/project-sync.js';
-import { syncSpecBaseUrl, describeSpecBaseUrl } from '../lib/spec-base-url.js';
+import { syncSpecBaseUrl, describeSpecBaseUrl, describeBaseUrlOverlap } from '../lib/spec-base-url.js';
 import { countOasEndpoints, describeOasSource, oasSourceFacets } from '../lib/oas-source.js';
 import {
   adoptSpecFromArg,
@@ -349,6 +349,7 @@ export default async function runFlagUpdate({ rootDir, packageDir, apiEntry, fla
   out.synced = res.settingsSynced;
   if (res.specSynced) {
     lines.push(`  ${green('✓')} Spec synced${res.endpoints !== null ? dim(` (${res.endpoints} endpoints)`) : ''}.`);
+    lines.push(...describeBaseUrlOverlap(res.baseUrlOverlap, specFile));
   }
   if (!res.ok) {
     out.error = res.error;
