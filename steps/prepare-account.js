@@ -8,6 +8,13 @@ import { generateWriteKey, ensureProject } from '../lib/project-init.js';
 import * as debug from '../lib/debug.js';
 
 /**
+ * A `.env` this CLI creates holds a live key, so only its owner may read it.
+ * The mode applies when the file is created and at no other time: one that
+ * already exists keeps whatever permissions its owner gave it.
+ */
+export const NEW_ENV_FILE = { mode: 0o600 };
+
+/**
  * Find a real `.env` (or `.env.local`) regular file, searching from
  * `apiDir` up to `rootDir` (the repo / git root) inclusive. In a monorepo
  * the API code lives in e.g. `packages/api` but the `.env` is usually at
@@ -120,7 +127,7 @@ export async function provisionProjectKey({ rootDir, apiRootDir, apiDir, agent, 
       safeAppendFileSync(existingEnvFile, `\n${line}\n`);
     } else {
       envFile = path.join(apiDir, '.env');
-      safeWriteFileSync(envFile, `${line}\n`);
+      safeWriteFileSync(envFile, `${line}\n`, NEW_ENV_FILE);
       createdEnvFile = true;
     }
   }
@@ -279,7 +286,7 @@ export default async function prepareAccount({ ctx, update, setSpinner, onboardi
     if (existingEnvFile) {
       safeAppendFileSync(envFile, `\n${appendLine}\n`);
     } else {
-      safeWriteFileSync(envFile, `${appendLine}\n`);
+      safeWriteFileSync(envFile, `${appendLine}\n`, NEW_ENV_FILE);
       createdEnvFile = true;
     }
     update({ sub: { 0: 'done', 1: 'done' }, activeSub: 2, message: [

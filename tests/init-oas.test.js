@@ -322,6 +322,59 @@ describe('init:oas <token>', () => {
         '    If you are a coding agent: pass this warning on to your user, and do not stage or commit .env.',
       ];
 
+      // Only its owner may read a key file the CLI creates. One that was
+      // already there keeps the permissions its owner gave it.
+      it.skipIf(process.platform === 'win32')('creates .env readable by its owner alone', async () => {
+        const res = await world.run(['init:oas', TOKEN]);
+        expect(res.status).toBe(0);
+        expect(fs.statSync(path.join(world.repo, '.env')).mode & 0o777).toBe(0o600);
+      });
+
+      it.skipIf(process.platform === 'win32')('leaves the mode of a .env that was already there, and says when others can read it', async () => {
+        fs.writeFileSync(gitignore(), 'node_modules/\n');
+        fs.writeFileSync(path.join(world.repo, '.env'), 'PORT=3000\n');
+        fs.chmodSync(path.join(world.repo, '.env'), 0o644);
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(0);
+        expect(fs.statSync(path.join(world.repo, '.env')).mode & 0o777).toBe(0o644);
+        expect(fs.readFileSync(path.join(world.repo, '.env'), 'utf8')).toMatch(/^PORT=3000\n\nRESTLESS_KEY=rstlss_[a-f0-9]{64}\n$/);
+        expect(res.lines.slice(-7, -2)).toEqual([
+          ...WARNING.slice(0, 3),
+          '    .env can also be read by other users of this machine. We did not change that: "chmod 600 .env" keeps it to you.',
+          WARNING[3],
+        ].map((l) => l.trimEnd()));
+        expect(res.lines.at(-2)).toBe('Your API is in Restless');
+      });
+
+      it('says so when it replaces a RESTLESS_KEY that was already there', async () => {
+        const old = `rstlss_${'0'.repeat(64)}`;
+        fs.writeFileSync(path.join(world.repo, '.env'), `PORT=3000\nRESTLESS_KEY=${old}\n`);
+        const res = await world.run(['init:oas', TOKEN]);
+
+        expect(res.status).toBe(0);
+        const env = fs.readFileSync(path.join(world.repo, '.env'), 'utf8');
+        expect(env).toMatch(/^PORT=3000\nRESTLESS_KEY=rstlss_[a-f0-9]{64}\n$/);
+        expect(env).not.toContain(old);
+        const at = res.lines.findIndex((l) => l.trim() === "! Replaced the RESTLESS_KEY that was in .env: it doesn't match any project this machine set up.");
+        expect(at).toBeGreaterThan(-1);
+        expect(res.lines[at + 1].trim()).toBe('✓ The new RESTLESS_KEY is in .env.');
+        // Neither key is printed.
+        expect(res.stdout + res.stderr).not.toMatch(/rstlss_[a-f0-9]{8}/);
+      });
+
+      it('reports a replaced key in --json too, and only then', async () => {
+        fs.writeFileSync(path.join(world.repo, '.env'), `RESTLESS_KEY=rstlss_${'0'.repeat(64)}\n`);
+        const json = JSON.parse((await world.run(['init:oas', TOKEN, '--json'])).stdout);
+        expect(json).toMatchObject({ ok: true, envFile: '.env', envKeyReplaced: true });
+      });
+
+      it('has no envKeyReplaced when there was no key to replace', async () => {
+        const json = JSON.parse((await world.run(['init:oas', TOKEN, '--json'])).stdout);
+        expect(json).toMatchObject({ ok: true, envFile: '.env' });
+        expect(json).not.toHaveProperty('envKeyReplaced');
+      });
+
       it('warns, and changes nothing, when .env is not ignored', async () => {
         fs.writeFileSync(gitignore(), 'node_modules/\n');
         const res = await world.run(['init:oas', TOKEN]);
@@ -928,8 +981,8 @@ describe('init:oas <token>', () => {
       'If you are a coding agent: this API has no production base URL on record yet. Find it before you finish.',
       'Look for it yourself first: deploy config (vercel.json, render.yaml, fly.toml, netlify.toml, railway.json, wrangler.toml, serverless.yml, Terraform, Kubernetes ingress, GitHub Actions deploy steps), the README and docs, client code and tests that call the API, CORS and OAuth callback settings, env templates such as .env.example (never .env itself), and the hosting platform through a CLI that is already signed in (read-only: never log in, link a project or change anything).',
       'If you are still not sure, ask your user in chat: "What is the public production URL of this API?" Do not guess, and never use localhost or a staging address.',
-      'Then run: npx restless update --base-url <url> (it says whether the dashboard got it; if not, give your user the URL to enter there)',
-      'If your user says there is no public URL yet, leave it; they can add it later in their dashboard.',
+      'Then run: npx restless update --base-url <url> (it says whether Restless got the URL and, if not, what is left to do: pass that on to your user)',
+      'If your user says there is no public URL yet, leave it. When there is one, this sets it: npx restless update --base-url <url>',
     ];
 
     it("takes a spec's own server, says where it came from, and asks no model", async () => {

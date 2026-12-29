@@ -1495,7 +1495,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
     envFile = existingEnvFile || path.join(apiDir, '.env');
     const line = `RESTLESS_KEY=${apiKey}`;
     if (existingEnvFile) safeAppendFileSync(envFile, `\n${line}\n`);
-    else safeWriteFileSync(envFile, `${line}\n`);
+    else safeWriteFileSync(envFile, `${line}\n`, { mode: 0o600 });
   } else if (existingKey) {
     envFile = existingEnvFile;
   }
