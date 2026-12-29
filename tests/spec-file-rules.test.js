@@ -126,6 +126,73 @@ describe('the file a spec is read from', () => {
     expect(readSpecForUpload(path.join(outside, 'config.json'), 'config.json', { named: true }).error).toContain('is not an OpenAPI document');
   });
 
+  // The git-ignore rule needs git's answer. No answer is not "not ignored".
+  describe('when git gives no answer', () => {
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'protocol.file.allow=always', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe' });
+    const ROOT = { openapi: '3.0.3', info: { title: 'Pets', version: '1' }, paths: {} };
+
+    it('a $ref into a submodule does not let an ignored file through with it', () => {
+      const lib = path.join(base, 'lib-repo');
+      fs.mkdirSync(lib);
+      git(lib, 'init', '-q');
+      fs.writeFileSync(path.join(lib, 'schema.json'), JSON.stringify({ type: 'object' }));
+      git(lib, 'add', '.');
+      git(lib, 'commit', '-q', '-m', 'schema');
+      git(repo, 'submodule', '--quiet', 'add', lib, 'vendor');
+      write('.gitignore', 'local.settings.json\n');
+      write('local.settings.json', { db: { password: CANARY } });
+      write('openapi.json', { ...ROOT, components: { schemas: { A: { $ref: 'vendor/schema.json' }, B: { $ref: 'local.settings.json' } } } });
+      // The question that has no answer from the top of the repo.
+      let status = 0;
+      try { execFileSync('git', ['check-ignore', '-q', '--', 'vendor/schema.json'], { cwd: repo, stdio: 'pipe' }); } catch (err) { status = err.status; }
+      expect(status).toBe(128);
+      refused('openapi.json', 'local.settings.json, which git ignores');
+    });
+
+    it('a $ref into a submodule alone is fine: the submodule answers for its own files', () => {
+      const lib = path.join(base, 'lib-repo');
+      fs.mkdirSync(lib);
+      git(lib, 'init', '-q');
+      fs.writeFileSync(path.join(lib, 'schema.json'), JSON.stringify({ type: 'object' }));
+      git(lib, 'add', '.');
+      git(lib, 'commit', '-q', '-m', 'schema');
+      git(repo, 'submodule', '--quiet', 'add', lib, 'vendor');
+      write('openapi.json', { ...ROOT, components: { schemas: { A: { $ref: 'vendor/schema.json' } } } });
+      const res = read('openapi.json');
+      expect(res).toMatchObject({ ok: true, bundled: true });
+      expect(res.raw).toContain('"type":"object"');
+    });
+
+    it('a repo git cannot read refuses the spec and a $ref, naming the file', () => {
+      write('openapi.json', ROOT);
+      write('parts/a.json', { type: 'object' });
+      write('split.json', { ...ROOT, components: { schemas: { A: { $ref: 'parts/a.json' } } } });
+      fs.rmSync(path.join(repo, '.git'), { recursive: true, force: true });
+      fs.writeFileSync(path.join(repo, '.git'), 'not a git folder\n');
+      const res = refused('openapi.json', 'git could not say whether it is ignored');
+      expect(res.refused).toBe(true);
+      // .restless/ is ours and never asked about, so it still reads.
+      write('.restless/openapi.json', ROOT);
+      expect(read('.restless/openapi.json').ok).toBe(true);
+      write('.restless/split.json', { ...ROOT, components: { schemas: { A: { $ref: '../parts/a.json' } } } });
+      refused('.restless/split.json', 'git could not say whether that file is ignored');
+    });
+
+    it('a folder that is not a git repo at all has no ignore rule, and keeps every other rule', () => {
+      fs.rmSync(path.join(repo, '.git'), { recursive: true, force: true });
+      setGitRoot(null);
+      write('openapi.json', ROOT);
+      write('parts/a.json', { type: 'object' });
+      write('split.json', { ...ROOT, components: { schemas: { A: { $ref: 'parts/a.json' } } } });
+      write('.env', ENV);
+      write('leak.json', { ...ROOT, components: { schemas: { A: { $ref: '.env' } } } });
+      expect(read('openapi.json').ok).toBe(true);
+      expect(read('split.json')).toMatchObject({ ok: true, bundled: true });
+      refused('.env', 'is a dotfile');
+      expect(read('leak.json')).toMatchObject({ ok: false, refused: true, error: expect.stringContaining('$ref to .env, which is a dotfile') });
+    });
+  });
+
   // The two functions every upload goes through.
   describe('nothing is posted', () => {
     const settings = (oasFile) => write('.restless/settings.json', { version: 1, apis: [{ name: 'Pets', rootDir: '.', oasFile, projectId: 'p1' }] });
