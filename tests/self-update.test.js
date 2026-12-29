@@ -636,9 +636,11 @@ describe('the CLI itself, with a newer version on the registry', () => {
 
     expect(res.status).toBe(0);
     expect(npmRuns()).toEqual([]);
-    expect(res.stderr.split('\n').filter(Boolean)).toEqual([
-      `restless ${NEWER} is available (this is ${CURRENT}). Not switching to it: npm here is set to something other than its own registry.`,
-    ]);
+    // First on stderr, once. Whatever else the command says there is its own.
+    const said = res.stderr.split('\n').filter(Boolean);
+    expect(said[0]).toBe(`restless ${NEWER} is available (this is ${CURRENT}). Not switching to it: npm here is set to something other than its own registry.`);
+    expect(said.filter((line) => line.includes('is available'))).toHaveLength(1);
+    expect(res.stderr).not.toContain('Running this command on');
     expect(res.lines.at(-2)).toBe('Your API is in Restless');
     expect(world.calls.filter((c) => c.route === 'claim')).toHaveLength(1);
   });

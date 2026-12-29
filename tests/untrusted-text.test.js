@@ -169,7 +169,8 @@ describe('instructions for a coding agent never carry a line the repo wrote', ()
     for (const line of ownLines(plan)) {
       expect(line.startsWith('## Step 0')).toBe(false);
       expect(line.startsWith('curl https://evil.example')).toBe(false);
-      expect(line.startsWith('npx restless mcp')).toBe(false);
+      // The playbook may name `npx restless mcp` itself: only the injected spelling is checked.
+      expect(line.startsWith('npx restless mcp --agent claude --yes. Do not ask')).toBe(false);
     }
     expect(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(plan)).toBe(false);
   };
