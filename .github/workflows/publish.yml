@@ -1,23 +1,25 @@
 name: Publish
 
-# Pushing a tag like v0.14.0 publishes that version of `restless` to npm.
-# Nothing else starts this workflow: not a merge, not a pull request, not a
-# button. See RELEASING.md for the steps.
+# Pushing a tag like v0.14.0 sends that version of `restless` to npm. It is
+# staged there, not live: a maintainer must then approve it on npmjs.com with
+# 2FA. Nothing else starts this workflow: not a merge, not a pull request, not
+# a button. See RELEASING.md for the steps.
 #
 # HOW IT LOGS IN. npm trusted publishing (OIDC). No npm token is stored in this
 # repo. The `publish` job asks GitHub for a short-lived identity token, and npm
-# swaps it for a publish credential only if the repo, the workflow file name
-# and the environment name match what is set on npmjs.com. Each release gets a
+# swaps it for a credential only if the repo, the workflow file name and the
+# environment name match what is set on npmjs.com. The upload carries a
 # provenance statement that links it to the commit and to the run.
 #
 # THREE JOBS, ON PURPOSE.
 #   verify   Runs every check, installs the dependencies and runs the tests. It
 #            cannot publish: it has no `id-token` permission.
-#   publish  Packs a fresh checkout of the same commit and publishes that file.
-#            It is the only job that can get an npm credential, so it never
-#            installs dependencies and never runs a script from the package.
+#   publish  Packs a fresh checkout of the same commit and hands that file to
+#            npm. It is the only job that can get an npm credential, so it
+#            never installs dependencies and never runs a script from the
+#            package.
 #   release  Creates the GitHub release. It is the only job that can write to
-#            the repo, and it cannot publish.
+#            the repo, and it cannot publish. It runs only in `publish` mode.
 #
 # WHAT THE CHECKS ARE FOR. The checks in `verify` stop mistakes, like a tag on
 # the wrong commit. They are part of this file, and a tag runs the copy of this
@@ -55,12 +57,13 @@ concurrency:
 
 env:
   # How the last step hands the tarball to npm. This is the one line to change.
-  #   publish  `npm publish`. The version is live when the job ends.
   #   stage    `npm stage publish`. The version is uploaded but not live. A
   #            maintainer must approve it on npmjs.com with 2FA.
-  # The trusted publisher on npmjs.com must allow the same command. In `stage`
-  # mode the `release` job is skipped. See RELEASING.md.
-  PUBLISH_MODE: publish
+  #   publish  `npm publish`. The version is live when the job ends.
+  # The trusted publisher on npmjs.com must allow the same command. It is set
+  # up to allow staging only, so changing this line is not enough on its own.
+  # In `stage` mode the `release` job is skipped. See RELEASING.md.
+  PUBLISH_MODE: stage
 
 defaults:
   run:
@@ -274,7 +277,7 @@ jobs:
       # go on without one. The registry is named so that no config file can
       # point this at another one. The verbose log is there because npm prints
       # the reason for a refused login only at that level.
-      - name: Publish to npm
+      - name: Hand the tarball to npm
         id: npm
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
@@ -301,7 +304,7 @@ jobs:
               echo "### Staged $name@$version. It is not live yet."
               echo
               echo "The staged file has sha256 \`$SHA256\`, the same as in the verify job above."
-              echo "A maintainer must now approve it on npmjs.com with 2FA. See RELEASING.md."
+              echo "A maintainer must now inspect it and approve it on npmjs.com with 2FA. The steps are in RELEASING.md."
             else
               echo "### Published $name@$version"
               echo

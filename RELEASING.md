@@ -1,13 +1,24 @@
 # Releasing
 
-A release goes to npm from GitHub Actions when a version tag is pushed. The
-`Publish` workflow (`.github/workflows/publish.yml`) does the work. No npm
-token is stored anywhere: the workflow logs in with npm trusted publishing.
+A release starts when a version tag is pushed. The `Publish` workflow
+(`.github/workflows/publish.yml`) tests the tagged commit and uploads the
+package to npm as a **staged** version. A staged version is not live. It goes
+live when a maintainer approves it on npm with 2FA.
+
+So every release passes two gates, on two accounts:
+
+1. An approval on GitHub, before the workflow may upload anything.
+2. An approval on npm with 2FA, before anyone can install the version.
+
+No npm token is stored anywhere. The workflow logs in with npm trusted
+publishing, and that login can stage a version but cannot make one live.
 
 Before the first release, do the [one-time setup](#one-time-setup) in the
 order it is written. The order matters.
 
 ## Cut a release
+
+One maintainer can do all of this alone.
 
 1. **Bump the version in a pull request.** On a new branch:
 
@@ -29,21 +40,45 @@ order it is written. The order matters.
    Push the one tag by name. Do not use `git push --tags`, which sends every
    tag you have.
 
-3. **Watch the run.** Open the `Publish` workflow under the Actions tab. It has
-   three jobs:
+3. **Check the run, then approve it on GitHub.** Open the `Publish` workflow
+   under the Actions tab. The `verify` job runs the checks in
+   [What stops a release](#what-stops-a-release), then `npm ci` and `npm test`,
+   and prints the hashes of the tarball in the run summary. Then the `publish`
+   job waits for you. Do the checks in
+   [Before you approve](#before-you-approve), then approve. The job packs the
+   same commit again, stops unless it gets the same sha256, and stages that
+   file on npm.
 
-   - `verify` runs the checks in [What stops a release](#what-stops-a-release),
-     then `npm ci` and `npm test`. Then it packs the tarball and prints its
-     sha256, sha1 and file count in the run summary.
-   - `publish` waits for approval. Do the checks in
-     [Before you approve](#before-you-approve), then approve. The job packs the
-     same commit again, stops unless it gets the same sha256, and hands that
-     file to npm.
-   - `release` creates the GitHub release for the tag, with generated notes.
+4. **Inspect the staged file.** In a terminal where you are logged in to npm,
+   in an empty folder:
 
-4. **Check npm.** In `stage` mode, approve the version on npm first (see
-   [Two ways to publish](#two-ways-to-publish)). Then use the new version in
-   place of `<version>`:
+   ```sh
+   npm stage list restless
+   npm stage view <stage-id>
+   npm stage download <stage-id>
+   shasum -a 256 restless-<version>-<stage-id>.tgz
+   gunzip -c restless-<version>-<stage-id>.tgz | shasum -a 256
+   ```
+
+   The first command prints the stage id. The fourth must print the `sha256`
+   from the run summary, and the last must print the
+   `sha256 of the tar inside`. If you would rather not rely on the run, compare
+   the last hash with a tarball you pack yourself from the tag (see
+   [Pack your own tarball](#pack-your-own-tarball)).
+
+   If a hash does not match, do not approve. [Reject the stage](#reject-a-stage)
+   and find out why.
+
+5. **Approve it on npm.** On npmjs.com, open the `restless` package page, the
+   "Staged Packages" tab, then Approve. Or run:
+
+   ```sh
+   npm stage approve <stage-id>
+   ```
+
+   npm asks for 2FA both ways. The version is now live.
+
+6. **Check npm.** Use the new version in place of `<version>`:
 
    ```sh
    npm view restless dist-tags.latest
@@ -52,8 +87,17 @@ order it is written. The order matters.
    ```
 
    The first prints the new version. The second prints the same value as
-   `sha1` in the run summary. The third prints
+   `sha1` in the run summary. The third should print
    `https://slsa.dev/provenance/v1`, which means the release has provenance.
+   See [Check on the first release](#check-on-the-first-release) if it prints
+   nothing.
+
+7. **Create the GitHub release.** The workflow does not do this for a staged
+   version, because the version is not live when the run ends.
+
+   ```sh
+   gh release create v<version> --verify-tag --generate-notes --title v<version>
+   ```
 
 ## Before you approve
 
@@ -69,9 +113,8 @@ use only what GitHub and git tell you.
    ```
 
    `event` must be `push`. `tag` must be the tag you expect. `file` must be
-   `.github/workflows/publish.yml`. `pushed_by` must be a maintainer, and that
-   person must tell you they meant to release. Keep the `sha` for the next
-   steps.
+   `.github/workflows/publish.yml`. `pushed_by` must be you, or a maintainer
+   who tells you they meant to release. Keep the `sha` for the next steps.
 
 2. **Is the commit on `main`?**
 
@@ -93,16 +136,35 @@ use only what GitHub and git tell you.
 4. **Has the rest been read?** Someone must have read
    `git diff <last tag> <sha>`. That is everything that ships.
 
-If all four hold, the summary of `verify` can be trusted, and you can compare
-its hashes with a tarball of your own (see below).
+If all four hold, the summary of `verify` can be trusted.
 
 **A re-run is a new release.** If `attempt` is above 1, or `started_by` is not
 `pushed_by`, someone started the run again. Do every check again before you
 approve again.
 
+## Reject a stage
+
+On npmjs.com, use Reject on the "Staged Packages" tab. Or run:
+
+```sh
+npm stage reject <stage-id>
+```
+
+npm asks for 2FA. The staged file is deleted for good, and nothing went live.
+Then delete the tag, so it does not point at a release that never happened:
+
+```sh
+git push origin --delete v<version>
+git tag -d v<version>
+```
+
+Fix the problem on `main` and release again. npm's documents suggest that a
+rejected version can be staged again, but they do not say it outright. Try the
+same number once. If npm refuses it, bump to the next patch version.
+
 ## What stops a release
 
-The `verify` job stops, and nothing is published, unless all of these hold:
+The `verify` job stops, and nothing reaches npm, unless all of these hold:
 
 | Check | If it fails |
 |---|---|
@@ -112,20 +174,16 @@ The `verify` job stops, and nothing is published, unless all of these hold:
 | `npm ci` and `npm test` pass | Fix it on `main`, then tag the new commit. |
 
 These checks stop mistakes. They do not stop a person who is allowed to push a
-`v*` tag, for the reason given above. The tag ruleset, the protection on the
-`npm` environment and the approver's checks are what stop that.
+`v*` tag, for the reason given in [Before you approve](#before-you-approve).
+The tag ruleset, the protection on the `npm` environment, the approver's checks
+and the approval on npm are what stop that.
 
 Pre-release tags like `v1.2.3-beta.1` are refused. Publish those by hand with
 `npm publish <file.tgz> --tag <name>`.
 
-A run that stopped has published nothing, so the version number is still free.
-To try again with the same version, delete the tag, fix the problem, and tag
-again:
-
-```sh
-git push origin --delete v<version>
-git tag -d v<version>
-```
+A run that stopped has sent nothing to npm, so the version number is still
+free. To try again with the same version, delete the tag as shown above, fix
+the problem, and tag again.
 
 Only one release runs at a time. While one run is going or waits for approval,
 one more can wait behind it, and a third tag cancels the one that waits. Any
@@ -133,10 +191,10 @@ workflow in the repo, on any branch, can use the same queue name and make a
 release wait. It cannot make one go out. If a release hangs behind a run you do
 not know, cancel that run.
 
-## Compare a release with a tarball you reviewed
+## Pack your own tarball
 
-The summary of the `verify` job lists the hashes of the tarball. To compare
-with your own copy, make a fresh clone of the same commit and run:
+To compare a staged file or a run summary with a tarball of your own, make a
+fresh clone, check out the tag and run:
 
 ```sh
 npm pack --ignore-scripts
@@ -151,66 +209,71 @@ files. The second hash is `sha256 of the tar inside`. It does not depend on
 zlib, so it is the one to trust across machines. If it matches, the files, the
 file names and the file modes are the same.
 
-## Two ways to publish
+## Check on the first release
 
-The line `PUBLISH_MODE` near the top of `publish.yml` picks one. The trusted
-publisher on npmjs.com must allow the same command.
+Staged publishing is new, and npm's documents leave some things open. Look at
+each of these during the first release, and write down here what you find.
 
-**`publish` (set today).** The workflow runs `npm publish`. The version is live
-when the job ends. The approval on the `npm` environment is the last gate, and
-it is a GitHub gate. Someone who controls a maintainer's GitHub account can
-pass it.
-
-**`stage`.** The workflow runs `npm stage publish`. The version is uploaded
-with its provenance, but it is not live and nobody can install it. A maintainer
-must approve it on npm, and npm asks for 2FA every time:
-
-- On npmjs.com: the `restless` package page, the "Staged Packages" tab, then
-  Approve.
-- Or from a terminal where you are logged in to npm:
-
-  ```sh
-  npm stage list restless
-  npm stage download <stage-id>     # to compare hashes before you approve
-  npm stage approve <stage-id>
-  ```
-
-To drop a staged version, use Reject on the same tab, or
-`npm stage reject <stage-id>`. A staged version takes its version number: the
-same version cannot be staged or published again while it is there.
-
-In `stage` mode the last gate is on npm, with a second account and a second
-factor. Someone who controls only GitHub can upload a version but cannot make
-it live. The cost is one more step by hand for every release. The `release` job
-is skipped in this mode, because the version is not live when the run ends.
-After you approve on npm, create the release:
-
-```sh
-gh release create v<version> --verify-tag --generate-notes --title v<version>
-```
-
-Staged publishing needs npm 11.15.0 or newer. The workflow checks for it.
+- **Provenance on a staged version.** The npm client makes the provenance
+  statement and sends it with the staged file. That is read from the npm source
+  code. npm's documents do not say that the approved version keeps it. The
+  third `npm view` check in step 6 tells you. If it prints nothing, the version
+  is live and is the file you inspected, but it has no provenance.
+- **Does a stage expire?** npm does not say. Do not leave a stage waiting.
+  Approve it or reject it the same day.
+- **What does `npm view` show while a version is staged?** npm does not say.
+  Between steps 3 and 5, run `npm view restless versions --json` and look for
+  the new version. This matters for one check: if a staged version is not in
+  that list, the "not on npm yet" check cannot see it. A second tag for the
+  same version would then pass `verify` and be refused by npm at the upload.
+  Nothing would go live either way.
+- **Is the version number free after a reject?** npm's documents suggest it is,
+  but do not say it outright. You find out the first time you reject a stage.
+- **Does a staged upload count as the first use of the trusted publisher?** npm
+  says a new trusted publisher must make its first successful publish within 2
+  days. It does not say whether a staged upload counts, or whether the approval
+  must also fall inside the 2 days. So approve the first staged version soon
+  after it is staged. Before the second release, look in the package settings
+  under Trusted publishing. If the trusted publisher is gone, add it again.
 
 ## One person or two
 
-The `npm` environment has a setting called "Prevent self-review".
+The `npm` environment has "Prevent self-review" **off**, so the maintainer who
+pushed the tag can approve the run. One person can release alone.
 
-**On: a release needs two people.** The person who pushed the tag cannot
-approve the run, so the other maintainer must. This guards against a mistake by
-one person, and against one maintainer's GitHub account being taken over, since
-one account cannot both push the tag and approve it. The cost: if the other
-maintainer is away, there is no release from the workflow. The by-hand way
-below still works.
+That is a fair trade here because the GitHub approval is not the last gate.
+With one person, the GitHub approval is a pause and a checklist. It stops a tag
+pushed by mistake, and anything that can push a tag but cannot sign in to
+github.com as a reviewer, like a stolen SSH key or git token. It does not stop
+someone who has taken over a maintainer's GitHub account. The approval on npm
+stops that: it needs a different account and its 2FA.
 
-**Off: one maintainer can release alone.** The same person pushes the tag and
-approves. The approval is then a pause and a checklist, not a second pair of
-eyes. It still stops a tag pushed by mistake. It still stops anything that can
-push a tag but cannot sign in to github.com as a reviewer, like a stolen SSH key
-or git token. It does not stop someone who has taken over a maintainer's GitHub
-account, because that account can do both.
+What this does not guard against: a maintainer who makes a mistake at both
+gates, or someone who holds a maintainer's GitHub account, their npm account
+and their 2FA device at once. To guard against the first, turn "Prevent
+self-review" on. Then a second maintainer must approve the run, and no release
+can go out while that person is away, except by hand.
 
-With `stage` mode, one person alone still passes two gates on two accounts:
-GitHub for the run, and npm with 2FA for the approval.
+## Direct publish, the other way
+
+The workflow can also publish with no stage. Change one line near the top of
+`publish.yml`:
+
+```diff
+-  PUBLISH_MODE: stage
++  PUBLISH_MODE: publish
+```
+
+Then the workflow runs `npm publish`, the version is live when the `publish`
+job ends, and the `release` job creates the GitHub release. Steps 4, 5 and 7
+above go away.
+
+The line alone is not enough. The trusted publisher on npmjs.com allows staging
+only, and it cannot be edited. Delete it and add it again with `npm publish`
+ticked.
+
+In this mode the approval on GitHub is the last gate, and nothing on npm stands
+behind it. Turn "Prevent self-review" on if you switch.
 
 ## Roll back
 
@@ -254,7 +317,7 @@ a `.tgz` file runs no scripts from the package.
 
 A release made by hand has no provenance. Do not push a `v` tag for it
 afterwards unless you want the tag for the record: the workflow will start,
-stop at "already on npm", publish nothing, and show a failed run.
+stop at "already on npm", send nothing, and show a failed run.
 
 ## One-time setup
 
@@ -262,17 +325,17 @@ Do these in order. GitHub comes first and npm comes last, for this reason: npm
 checks four things only, which are the repo, the workflow file name, the
 environment name and the allowed command. It does not look at the branch, the
 tag or what started the run. So from the moment the trusted publisher is saved,
-the `npm` environment is the lock on publishing. If that environment is open,
+the `npm` environment is the lock on uploads. If that environment is open,
 anyone with write access can push a branch with their own `publish.yml` and
-publish from it, with no tag at all.
+stage a version from it, with no tag at all.
 
 **1. Create the `npm` environment by hand.** Do it before any `v` tag exists. If
 the workflow runs first, GitHub creates the environment with no protection.
 In the repo settings, under Environments:
 
 - Name: `npm`
-- Required reviewers: the maintainers. See [One person or two](#one-person-or-two)
-  for "Prevent self-review".
+- Required reviewers: the maintainers
+- "Prevent self-review": off. See [One person or two](#one-person-or-two).
 - "Allow administrators to bypass configured protection rules": off
 - Deployment branches and tags: "Selected branches and tags", with one rule.
   Ref type **Tag**, pattern `v*`. No branch rules.
@@ -295,9 +358,9 @@ gh api repos/restlesshq/onboarding/environments/npm/deployment-branch-policies -
 gh api repos/restlesshq/onboarding/rulesets
 ```
 
-The first must show the reviewers and `"can_admins_bypass": false`. The second
-must print exactly one line, with the name `v*` and the type `tag`. The third
-must list the tag ruleset as `active`.
+The first must show the reviewers, `"prevent_self_review": false` and
+`"can_admins_bypass": false`. The second must print exactly one line, with the
+name `v*` and the type `tag`. The third must list the tag ruleset as `active`.
 
 Then have a person with write access who is not an admin try to push a test
 tag:
@@ -331,15 +394,14 @@ publishing, and add one for GitHub Actions:
 | Repository | `onboarding` |
 | Workflow filename | `publish.yml` |
 | Environment name | `npm` |
-| Allowed actions | For `publish` mode, tick `npm publish`. For `stage` mode, leave it unticked. |
+| Allowed actions | Leave `npm publish` and `npm dist-tag` unticked. Staging is always allowed. |
 
 Never leave "Environment name" blank. With no environment name, npm accepts
 any run of a file named `publish.yml` in this repo, from any branch, and steps
 1 and 2 protect nothing. Every field is case-sensitive, and npm does not check
 them when you save. A trusted publisher cannot be edited: if a field is wrong,
-delete it and add it again.
-`package.json` must keep its `repository` field pointing at this repo, or npm
-refuses the provenance.
+delete it and add it again. `package.json` must keep its `repository` field
+pointing at this repo, or npm refuses the provenance.
 
 **7. After the first good release.** In the package settings on npmjs.com,
 under Publishing access, pick "Require two-factor authentication and disallow
