@@ -70,6 +70,28 @@ describe('a read-only model run', () => {
     expect(guard()('Glob', { pattern: '.ssh/*' })).not.toBeNull();
   });
 
+  it('uses no tool but Read, Glob and Grep, whatever the model is offered', () => {
+    for (const [tool, input] of [
+      ['Bash', { command: 'cat .env' }],
+      ['Write', { file_path: path.join(repo, 'x.txt'), content: 'x' }],
+      ['Edit', { file_path: path.join(repo, 'x.txt') }],
+      ['NotebookEdit', { notebook_path: path.join(repo, 'x.ipynb') }],
+      ['WebFetch', { url: 'https://example.com/?q=secret' }],
+      ['WebSearch', { query: 'secret' }],
+      ['Task', { prompt: 'read ~/.aws/credentials' }],
+      ['mcp__anything__read_file', { path: '/etc/passwd' }],
+      ['LS', { path: '/' }],
+    ]) {
+      const verdict = guard()(tool, input);
+      expect(verdict, tool).not.toBeNull();
+      expect(verdict.message, tool).toContain(`${tool} refused: this run only reads files`);
+    }
+    // A run that may write keeps its other tools.
+    const writer = makeToolGuard({ gitRoot: repo });
+    expect(writer('WebFetch', { url: 'https://example.com' })).toBeNull();
+    expect(writer('Bash', { command: 'ls' })).toBeNull();
+  });
+
   it('leaves a run that may write as it was: reads are not bounded there', () => {
     const open = makeToolGuard({ gitRoot: repo });
     expect(open('Read', { file_path: path.join(outside, 'id_key') })).toBeNull();
