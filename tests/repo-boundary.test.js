@@ -197,6 +197,75 @@ describe('files outside the repo', () => {
       expect(fs.existsSync(path.join(outside, 'not-there-yet'))).toBe(false);
     });
   });
+
+  // A repo can hold links that point at each other. Following them must end,
+  // and a path that leads nowhere is not inside anything.
+  describe('links that loop back on themselves', () => {
+    it('are not followed forever, and count as outside', () => {
+      fs.symlinkSync('.restless', path.join(repo, '.restless'));
+      fs.symlinkSync('.env2', path.join(repo, '.env'));
+      fs.symlinkSync('.env', path.join(repo, '.env2'));
+      fs.symlinkSync('b', path.join(repo, 'a'));
+      fs.symlinkSync(path.join('a', 'x'), path.join(repo, 'b'));
+
+      for (const rel of ['.restless', '.restless/settings.json', '.env', '.env2', 'a', 'a/file.json']) {
+        expect(realPathOf(path.join(repo, rel)), rel).toBeNull();
+        expect(isRealInside(path.join(repo, rel), repo), rel).toBe(false);
+      }
+      expect(() => loadSettings(repo)).toThrow(/\.restless is a link that loops back on itself/);
+      expect(() => saveSettings(repo, { version: 1, apis: [] })).toThrow(OutsideRepoError);
+      expect(() => safeWriteFileSync(path.join(repo, '.env'), 'RESTLESS_KEY=x\n')).toThrow(/loops back on itself/);
+      expect(findExistingEnvFile(repo, repo)).toBeNull();
+    });
+
+    it('a long chain of links that does end is still followed', () => {
+      inRepo('real.json', { ok: true });
+      let target = 'real.json';
+      for (let i = 0; i < 12; i++) {
+        fs.symlinkSync(target, path.join(repo, `hop${i}`));
+        target = `hop${i}`;
+      }
+      expect(realPathOf(path.join(repo, 'hop11'))).toBe(path.join(repo, 'real.json'));
+      expect(isRealInside(path.join(repo, 'hop11'), repo)).toBe(true);
+    });
+
+    it('a $ref through a loop is refused by name', () => {
+      fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+      fs.symlinkSync('loop.yaml', path.join(repo, 'docs', 'loop.yaml'));
+      spec(['./loop.yaml']);
+      const res = readSpecForUpload(path.join(repo, 'docs/openapi.yaml'), 'docs/openapi.yaml');
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain('loop.yaml');
+      expect(res.error).toContain('nothing was uploaded');
+    });
+  });
+});
+
+describe('the real bin in a repo whose links loop', () => {
+  let world;
+  beforeEach(async () => { world = await createWorld(); world.mappedRepo(); world.installCodex(); });
+  afterEach(async () => { await world.close(); });
+
+  it('stops at once with a clear line when .restless loops back on itself', async () => {
+    fs.rmSync(path.join(world.repo, '.restless'), { recursive: true, force: true });
+    fs.symlinkSync('.restless', path.join(world.repo, '.restless'));
+    const started = Date.now();
+    const res = await world.run(['init:oas', TOKEN]);
+    expect(Date.now() - started).toBeLessThan(15000);
+    expect(res.status).toBe(1);
+    expect(res.stdout + res.stderr).toContain('.restless is a link that loops back on itself');
+    expect(res.stdout + res.stderr).not.toContain('Unexpected error');
+    expect(res.stdout).not.toContain('Your API is in Restless');
+    expect(world.calls.filter((c) => c.route === 'oas' || c.route === 'claim')).toEqual([]);
+  });
+
+  it('writes the key to a new .env when .env.local is part of a loop', async () => {
+    fs.symlinkSync('.env.local2', path.join(world.repo, '.env.local'));
+    fs.symlinkSync('.env.local', path.join(world.repo, '.env.local2'));
+    const res = await world.run(['key', '--json']);
+    expect(res.status).toBe(0);
+    expect(fs.readFileSync(path.join(world.repo, '.env'), 'utf8')).toContain('RESTLESS_KEY=');
+  });
 });
 
 // The same, through the real bin against a local stand-in for the site: a
