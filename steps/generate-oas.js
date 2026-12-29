@@ -753,7 +753,7 @@ async function finalizeApi({
   let oasDoc = null;
   try { if (finalOasFile) oasDoc = loadOas(path.join(rootDir, finalOasFile)); } catch {}
   const { domain, search: baseUrlSearch } = await settleBaseUrl({
-    rootDir, packageDir, apiRootDir, oasDoc, stated: statedBaseUrl,
+    rootDir, packageDir, apiRootDir, oasDoc, oasFile: finalOasFile ? path.join(rootDir, finalOasFile) : null, stated: statedBaseUrl,
     unattended, update, setSpinner, firstEndpoint, onPhase,
   });
 
@@ -1245,7 +1245,7 @@ async function rememberedWithBaseUrl(api, { rootDir, packageDir, update, setSpin
   let oasDoc = null;
   try { oasDoc = loadOas(path.join(rootDir, api.oasFile)); } catch {}
   const { domain, search } = await settleBaseUrl({
-    rootDir, packageDir, apiRootDir: api.rootDir || '.', oasDoc, stated,
+    rootDir, packageDir, apiRootDir: api.rootDir || '.', oasDoc, oasFile: api.oasFile ? path.join(rootDir, api.oasFile) : null, stated,
     unattended: true, update, setSpinner, onPhase,
   });
   if (domain) {

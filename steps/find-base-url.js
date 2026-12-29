@@ -26,7 +26,7 @@ import * as debug from '../lib/debug.js';
  * own summary.
  */
 export async function settleBaseUrl({
-  rootDir, packageDir, apiRootDir = '.', oasDoc = null, stated = null,
+  rootDir, packageDir, apiRootDir = '.', oasDoc = null, oasFile = null, stated = null,
   unattended = false, update, setSpinner, firstEndpoint = '/example', onPhase = null,
   find = findBaseUrl, interactive = isInteractive(),
 }) {
@@ -53,7 +53,7 @@ export async function settleBaseUrl({
   let search;
   try {
     search = await find({
-      stated, oas: oasDoc, dirs, rootDir, hunt,
+      stated, oas: oasDoc, oasFile, dirs, rootDir, hunt,
       onStep: (step) => { if (step === 'hunt') onPhase?.('base-url'); },
     });
   } catch {
