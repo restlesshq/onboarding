@@ -12,6 +12,7 @@ import {
   sessionTokenFromArgv, hasMangledInitToken, readByAgent, AGENT_NEW_COMMAND, fallbackReason,
   endpointFraction, claimThroughSession, OWNED_LINE, fetchAccountLabel, labelDomain,
 } from '../lib/onboarding-session.js';
+import { mcpJsonHint, mcpNextStep } from './mcp.js';
 import * as debug from '../lib/debug.js';
 import { GIT_SAFE } from '../lib/git-safe.js';
 
@@ -369,6 +370,7 @@ export async function claimAtLogin({ session, artifacts, rootDir, projectId, set
     console.log(JSON.stringify({
       ok: true, claimed: true, message: DONE_LINE, url: `${SITE_URL}/api/${claim.slug}`,
       projectSlug: claim.slug, projectId, uploads: artifacts, ...(session.account && { account: session.account }),
+      ...mcpJsonHint(CLI_NAME, { cwd: rootDir }),
     }, null, 2));
   } else {
     console.log('');
@@ -376,6 +378,7 @@ export async function claimAtLogin({ session, artifacts, rootDir, projectId, set
     const where = session.account ? `the Restless account ${session.account}` : 'the account that started this setup';
     console.log(`  ${green('✓')} Connected to ${where}. Nothing to open.`);
     printDone(claim.slug);
+    mcpNextStep({ cwd: rootDir });
   }
   return { exitCode: 0 };
 }

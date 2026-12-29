@@ -235,7 +235,10 @@ describe('buildAgentPlan', () => {
       agent: 'Claude Code',
       agentSlug: 'claude',
     });
-    expect(plan).not.toContain('--agent');
+    // `--agent` itself may appear: the optional MCP step names the agent whose
+    // settings `mcp --agent claude` would change.
+    expect(plan).not.toContain('--agent <your-name>');
+    expect(plan).not.toContain("an agent we can't identify");
   });
 });
 

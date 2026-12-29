@@ -113,6 +113,7 @@ that shouldn't be improvised:
 | `npx restless register --oas <file>` | Records a spec in `.restless/settings.json` (rejects localhost servers) |
 | `npx restless verify --url <url>` | Sends one request, confirms the SDK saw it, the log landed, and no owner-id placeholder remains |
 | `npx restless login` | Prints the URL you open to claim the project (or claims it for you, after `init <token>`) |
+| `npx restless mcp --agent <name> --yes` | Optional, and only after you say yes: [adds the Restless MCP server](#the-restless-mcp-server) to your agent |
 
 Re-running is safe: an unchanged key keeps its existing project rather than
 registering a new one - even when `.restless/` is gone, `npx restless key` re-adopts
@@ -635,6 +636,84 @@ If the dashboard's command stops working partway (it expired, was replaced by
 a newer one, or was already used), the next of these commands says so on
 stderr and setup carries on: `npx restless login` then ends on a claim link,
 and tells the agent to hand that link to you rather than run `init` again.
+
+# The Restless MCP server
+
+Restless has an MCP server, `https://build.restless.ai/mcp`, that lets your
+coding agent read your API's docs and request logs. One command adds it:
+
+```sh
+npx restless mcp
+```
+
+It finds the coding agents on your machine and, for each one, shows the exact
+command it will run and the file that command changes, then asks. The answer
+defaults to No, and Enter is No. **Nothing is ever added without a yes**: your
+agent's settings are yours.
+
+| agent | what a yes runs | what it changes |
+| ----- | --------------- | --------------- |
+| Claude Code | `claude mcp add --transport http --scope user restless-admin https://build.restless.ai/mcp` | `~/.claude.json` |
+| Codex | `codex mcp add restless-admin --url https://build.restless.ai/mcp` | `~/.codex/config.toml` |
+| Cursor | nothing: it prints a link to open and the entry for `~/.cursor/mcp.json` | nothing |
+
+Nothing in your repo changes. To take it out again: `claude mcp remove
+restless-admin` or `codex mcp remove restless-admin`. Your agent needs a
+restart, or a new session, to see the server.
+
+**What it can reach.** Signed out, only Restless's own API docs. Signing in
+happens in your browser and is a separate step you are asked about (`claude mcp
+login restless-admin`). Once you sign in, your agent can read your projects and
+their request logs, and call the Restless API as you, including calls that
+change your projects. Codex is the exception to "separate": its `mcp add`
+opens the browser to sign in as part of adding, and has no way to leave that
+out, so the question says so before you answer.
+
+**Already have it?** The command looks for the server by URL, under any name,
+and does nothing if it finds it. It never replaces an entry that is already
+there, including one called `restless-admin` that points somewhere else. It
+tells you which file the entry is in. It shows the entry's name only when that
+file is your own settings: a name from a file in the repo (`.mcp.json`,
+`.cursor/mcp.json`) is not printed.
+
+**For Claude Code, every project or just this one?** A yes adds it for every
+project on your machine (`--scope user`). Claude Code's own default keeps a
+server to one project directory, so a second checkout or a git worktree of the
+same repo wouldn't have it. Pass `--scope local` for that narrower version.
+`--scope project` writes `.mcp.json` into the repo, to share with everyone who
+works in it; that only happens when you pass it.
+
+| flag | what it does |
+| ---- | ------------ |
+| `--agent <claude\|codex\|cursor>` | Just that agent. Without it, each one found is offered in turn |
+| `--yes` | Your yes, given ahead of time: adds without asking. Needs `--agent` when more than one agent is found |
+| `--scope <user\|local\|project>` | Claude Code only. `user` is the default |
+| `--json` | One JSON result on stdout. It never asks, so without `--yes` it lists what would change and changes nothing |
+
+**Where else you'll hear about it.** It is never part of setup. Setup finishes
+first, done lines and all, and is complete without it. Then, once:
+
+- **`npx restless init`, at a terminal.** After setup is finished, and after
+  its last lines, it asks the same question, about the agent that did the
+  setup. If you say no, that is remembered in `~/.restless/config.json`, it
+  tells you so, and from then on nothing on this machine brings the server up
+  again: `init` doesn't ask, and the lines and the `mcp` field described below
+  are left out. `npx restless mcp` still works whenever you want it. It
+  doesn't ask if the server is already there, or if setup didn't finish.
+- **Inside a coding agent.** The CLI can't ask you anything there, so it never
+  adds the server. After the done lines, `npx restless login` and `npx restless
+  init:oas` print two more lines, on stderr, naming it as an optional next
+  step and telling the agent to mention it to you once and add it only if you
+  say yes. The instructions `init` prints say the same, below the steps and
+  the rules: mention it once setup is done, say which file a yes changes, and
+  run `npx restless mcp --agent <name> --yes` only on a yes. With `--json`,
+  `init:oas` and `login` name the command in an `mcp` field instead, and only
+  in the result that says the project is claimed.
+- **In CI**, or when the agent running it already has the server: nothing is
+  said or done.
+
+There is no flag on `init` that adds it, so a command copied from your
+dashboard can't either.
 
 # MCP Events
 

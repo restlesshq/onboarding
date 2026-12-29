@@ -28,6 +28,7 @@ import { provisionProjectKey } from './prepare-account.js';
 import { cleanText } from '../lib/clean-text.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
+import { mcpNextStep, mcpJsonHint } from './mcp.js';
 
 /**
  * `restless init:oas <token>`: get this repo's OpenAPI file into Restless,
@@ -543,13 +544,15 @@ export async function runInitOas({
     // ── 7. Done ───────────────────────────────────────────────────
     const url = `${SITE_URL}/api/${claim.slug}`;
     if (asJson) {
-      out.result({ ok: true, claimed: true, message: DONE_LINE, url, projectSlug: claim.slug, ...summary });
+      out.result({ ok: true, claimed: true, message: DONE_LINE, url, projectSlug: claim.slug, ...summary, ...mcpJsonHint(CLI_NAME, { cwd }) });
       return 0;
     }
     // These two lines, exactly, last. The dashboard's prompt tells the coding
     // agent that the first one means done.
     console.log(DONE_LINE);
     console.log(url);
+    // Setup is done. What comes after it is a possible next step, on stderr.
+    mcpNextStep({ cwd });
     return 0;
   } catch (err) {
     // `fatalError` has already reported it everywhere and started the exit.

@@ -27,7 +27,7 @@
       "enum": [
         "init", "init-cli", "init-events", "init-oas", "setup", "supercharge", "context", "debug", "feedback", "update", "guide",
         "key", "register", "verify", "login", "claim", "reset", "clear",
-        "timings", "submit-debug", "telemetry", "help", "version", "unknown"
+        "timings", "submit-debug", "telemetry", "mcp", "help", "version", "unknown"
       ]
     },
     "flags": {

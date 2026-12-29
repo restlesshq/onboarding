@@ -58,6 +58,7 @@ import { isInitCli, runInitCli } from '../steps/init-cli.js';
 import { isInitEvents, runInitEvents, COMMAND as INIT_EVENTS, EVENTS_FLAGS } from '../steps/init-events.js';
 import { isInitOas, runInitOas, COMMAND as INIT_OAS, OAS_FLAGS } from '../steps/init-oas.js';
 import { secretsFromArgv, resumeSession } from '../lib/onboarding-session.js';
+import { runMcp, offerMcp } from '../steps/mcp.js';
 import {
   openOnboardingOrExit, keepTokenForLogin, guidedSpinner, printDone, postProgress, projectRegistered, claimAtLogin, verifyPassed, initTokenOrExit,
   welcomeNotes,
@@ -548,6 +549,7 @@ function printHelp() {
     ['feedback <request-id>', "Tell an API's maintainers what was confusing, missing, or broken"],
     ['update [projectId]', 'Refresh your spec, edit settings, and sync both to the dashboard'],
     ['submit-debug [log]', 'Send a run\'s debugging info to the Restless team so we can help (--email <you>)'],
+    ['mcp', 'Add the Restless MCP server to your coding agent. Asks first'],
     ['telemetry', 'Show or change whether anonymous usage data is sent'],
     ['help', 'Show this help'],
     ['--version', 'Print the installed CLI version'],
@@ -654,6 +656,8 @@ if (command === '--version' || command === '-v' || command === 'version') {
   setLogoSubtitle(`npx ${CLI_NAME} ${INIT_EVENTS}`);
   const code = await runInitEvents();
   await debug.flushAndExit(code);
+} else if (command === 'mcp') {
+  await debug.flushAndExit(await runMcp());
 } else if (isInitOas(process.argv)) {
   // ── npx restless init:oas <token> (also `init oas`) ────────────────────
   // Ahead of the agent branch below: this command never hands over a
@@ -1336,6 +1340,8 @@ if (command === '--version' || command === '-v' || command === 'version') {
   // A slug means the project has an owner, whether the session claimed it or
   // the claim-link fallback did.
   if (onboarding && account?.slug) printDone(account.slug);
+
+  await offerMcp({ agent: setupAgent, account });
 
 } else if (command === 'guide') {
   // ── npx restless guide [oas|sdk|<language>] ────────────────────────────

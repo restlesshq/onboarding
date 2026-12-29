@@ -503,6 +503,8 @@ describe('init:oas <token>', () => {
         baseUrlSource: 'your OpenAPI file',
         envFile: '.env',
         envIgnoredByGit: true,
+        // The optional MCP command, named and never run. See `tests/mcp.test.js`.
+        mcp: { command: 'npx restless mcp', note: expect.any(String) },
       });
       expect(res.stderr).toContain('Uploaded docs/openapi.json');
     });
