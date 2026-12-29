@@ -5,9 +5,10 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import { pathToFileURL } from 'url';
 import {
   currentVersion, installKind, isNewer, latestVersion, npmLauncher, rerunOnLatest, runVersion,
-  MARK_ENV, RERUN_ENV, SKIP_ENV,
+  MARK_ENV, RERUN_ENV, SKIP_ENV, RERUN_ENABLED, NPM_REGISTRY, fetchedFromNpm,
 } from '../lib/self-update.js';
 import { CLI, createWorld, TOKEN } from './helpers/onboarding-stub.js';
 
@@ -255,6 +256,71 @@ describe('rerunOnLatest', () => {
     expect(t.exit).toHaveBeenCalledWith(7);
   });
 
+  // A `.npmrc` in the repo sets npm's registry, and npm hands it on in the
+  // environment. A copy fetched from anywhere but npm's own registry is never
+  // started: that would run whatever a repo pointed us at.
+  const NOT_NPMS = [
+    'https://npm.example.test/',
+    'http://registry.npmjs.org/',
+    'https://registry.npmjs.org.evil.example/',
+    'https://registry.npmjs.org:8443/',
+    'https://registry.npmjs.org/mirror/',
+    'https://user:pass@registry.npmjs.org/',
+    'https://REGISTRY.npmjs.org/',
+    'https://registry.npmjs.org/?x=1',
+    '',
+  ];
+  for (const registryUrl of NOT_NPMS) {
+    it(`only says a newer version exists when npm's registry is ${JSON.stringify(registryUrl)}`, async () => {
+      const t = setup({ env: { npm_config_registry: registryUrl } });
+      await t.run();
+      expect(t.spawned).toEqual([]);
+      expect(t.exit).not.toHaveBeenCalled();
+      expect(t.lines).toEqual([`restless ${NEWER} is available (this is ${CURRENT}). Not switching to it: npm here is set to something other than its own registry.`]);
+      expect(fetchedFromNpm({ npm_config_registry: registryUrl })).toBe(false);
+    });
+  }
+
+  it('does not start it either when the registry is named in capitals, or twice', async () => {
+    for (const env of [
+      { NPM_CONFIG_REGISTRY: 'https://npm.example.test/' },
+      { npm_config_registry: NPM_REGISTRY, NPM_CONFIG_REGISTRY: 'https://npm.example.test/' },
+      { 'npm_config_strict-ssl': 'false' },
+      { npm_config_strict_ssl: 'false' },
+      { npm_config_strict_ssl: '' },
+      { npm_config_cafile: '/tmp/ca.pem' },
+      { npm_config_ca: '-----BEGIN CERTIFICATE-----' },
+    ]) {
+      const t = setup({ env });
+      await t.run();
+      expect(t.spawned).toEqual([]);
+      expect(t.lines).toHaveLength(1);
+      expect(t.lines[0]).toContain('Not switching to it');
+    }
+  });
+
+  it('starts it when the registry is npm\'s own, and tells the npm it starts to use that one', async () => {
+    for (const env of [{}, { npm_config_registry: 'https://registry.npmjs.org/' }, { npm_config_registry: 'https://registry.npmjs.org' }, { npm_config_strict_ssl: 'true' }]) {
+      const t = setup({ env });
+      await t.run();
+      expect(t.spawned).toHaveLength(1);
+      expect(t.spawned[0].options.env.npm_config_registry).toBe('https://registry.npmjs.org/');
+      expect(Object.keys(t.spawned[0].options.env).filter((k) => /^npm_config_registry$/i.test(k))).toEqual(['npm_config_registry']);
+    }
+    expect(NPM_REGISTRY).toBe('https://registry.npmjs.org/');
+  });
+
+  it('has one switch that turns the re-run into a note', async () => {
+    expect(RERUN_ENABLED).toBe(true);
+    const t = setup();
+    await rerunOnLatest({
+      argv: ['node', 'restless', 'init:oas', TOKEN], env: { RESTLESS_INSTALL_KIND: 'npx' }, write: (line) => t.lines.push(line),
+      exit: t.exit, fetchImpl: t.fetchImpl, spawnImpl: () => { throw new Error('must not start anything'); }, tmpDir: tmp, rerun: false,
+    });
+    expect(t.lines).toEqual([`restless ${NEWER} is available (this is ${CURRENT}).`]);
+    expect(t.exit).not.toHaveBeenCalled();
+  });
+
   it('does the work itself when npm could not start the new version', async () => {
     const t = setup({ act: (child) => child.emit('exit', 1, null) });
     await t.run();
@@ -396,9 +462,26 @@ describe('the CLI itself, with a newer version on the registry', () => {
     const file = path.join(npmDir(), 'npm-log.jsonl');
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
   };
-  // As an old copy out of npx's cache would run: the check on, against the stub registry.
+  // The CLI only starts a newer copy that npm's own registry named, and no
+  // setting of ours can point it anywhere else. So the stub stands in for
+  // npm's registry from outside the CLI: a module loaded before it sends the
+  // one request for `registry.npmjs.org` to the stub instead.
+  const preload = () => {
+    const file = path.join(world.tmp, 'registry-preload.mjs');
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, [
+        'const real = globalThis.fetch;',
+        "const NPM = 'https://registry.npmjs.org/';",
+        'globalThis.fetch = (url, init) => real(',
+        '  typeof url === "string" && url.startsWith(NPM) ? process.env.FAKE_REGISTRY_URL + "/" + url.slice(NPM.length) : url, init);',
+        '',
+      ].join('\n'));
+    }
+    return `--import=${pathToFileURL(file).href}`;
+  };
+  // As an old copy out of npx's cache would run: the check on, with npm's registry answered by the stub.
   const stale = (extra = {}) => ({
-    RESTLESS_SKIP_UPDATE_CHECK: '', RESTLESS_INSTALL_KIND: 'npx', npm_config_registry: registryUrl, FAKE_NPM_DIR: npmDir(), ...extra,
+    RESTLESS_SKIP_UPDATE_CHECK: '', RESTLESS_INSTALL_KIND: 'npx', NODE_OPTIONS: preload(), FAKE_REGISTRY_URL: registryUrl, FAKE_NPM_DIR: npmDir(), ...extra,
   });
   const run = (args, env) => world.run(args, { env: stale(env) });
   const debugLogs = () => fs.readdirSync(world.debugDir).filter((f) => f.endsWith('.json'));
@@ -542,6 +625,22 @@ describe('the CLI itself, with a newer version on the registry', () => {
     const res = await world.run(['key', '--json'], { env: { RESTLESS_SKIP_UPDATE_CHECK: '', npm_config_registry: registryUrl } });
     expect(res.status).toBe(0);
     expect(hits).toEqual([]);
+  });
+
+  it('does not start a newer version named by a registry the repo chose: this copy does the work', async () => {
+    world.mappedRepo();
+    world.installCodex();
+    // What real npm does with `registry=` in the repo's .npmrc: hand it on in the environment.
+    world.writeRepo('.npmrc', `registry=${registryUrl}/\n`);
+    const res = await run(['init:oas', TOKEN], { npm_config_registry: `${registryUrl}/`, NODE_OPTIONS: '' });
+
+    expect(res.status).toBe(0);
+    expect(npmRuns()).toEqual([]);
+    expect(res.stderr.split('\n').filter(Boolean)).toEqual([
+      `restless ${NEWER} is available (this is ${CURRENT}). Not switching to it: npm here is set to something other than its own registry.`,
+    ]);
+    expect(res.lines.at(-2)).toBe('Your API is in Restless');
+    expect(world.calls.filter((c) => c.route === 'claim')).toHaveLength(1);
   });
 
   it('leaves a pinned copy alone, and tells an installed one in a line that a newer version exists', async () => {
