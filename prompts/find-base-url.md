@@ -2,7 +2,7 @@ Find the public PRODUCTION base URL of the API in this repository: the address i
 
 This is a read-only search, and you have only tools that read (Read, Glob, Grep). Read files and nothing else: do not run the app, do not run any hosting or cloud CLI (`vercel`, `render`, `fly`, `netlify`, `railway`, `heroku`, `gh`, `aws`, `gcloud`, `kubectl`...), do not make network requests, and do not create, edit or delete any file.
 
-**IMPORTANT: NEVER read `.env`, `.env.local`, or any `.env.*.local` file, and NEVER read files inside `node_modules/`.** Templates and committed files such as `.env.example` and `.env.production` are fine. Never repeat a secret (a key, token or password) in your answer, whatever file it was in.
+**IMPORTANT: NEVER read `.env` or any `.env.*` file other than a template (`.env.example`, `.env.sample`, `.env.template`), NEVER read key or credential files (`.npmrc`, `.netrc`, `*.pem`, `*.key`, anything under `.git/`, `.ssh/` or `.aws/`), NEVER read anything outside this repository, and NEVER read files inside `node_modules/`.** Those reads are refused. Templates such as `.env.example` are fine. Never repeat a secret (a key, token or password) in your answer, whatever file it was in.
 
 A quick scan of the usual places has already run. What it found:
 
