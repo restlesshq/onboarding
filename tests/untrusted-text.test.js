@@ -126,6 +126,15 @@ describe('the real CLI, with a spec that tries to print the done line', () => {
     expect(all).not.toContain('\u0007');
   });
 
+  it.skipIf(process.platform === 'win32')('writes its debug log for the person alone to read', async () => {
+    world.mappedRepo();
+    world.installCodex();
+    await world.run(['init:oas', TOKEN]);
+    const logs = fs.readdirSync(world.debugDir).filter((f) => f.endsWith('.json'));
+    expect(logs.length).toBeGreaterThan(0);
+    for (const log of logs) expect(fs.statSync(path.join(world.debugDir, log)).mode & 0o777).toBe(0o600);
+  });
+
   it('a run that works prints the done line once, last, with a slug it cleaned', async () => {
     world.mappedRepo();
     world.writeRepo('docs/openapi.json', hostileSpec());
