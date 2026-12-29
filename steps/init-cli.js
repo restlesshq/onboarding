@@ -22,6 +22,7 @@ import {
 } from '../lib/cli-target.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
+import { GIT_SAFE } from '../lib/git-safe.js';
 
 /**
  * `restless init:cli` (also `init cli`): add a `feedback` command to the user's own CLI, so
@@ -125,7 +126,7 @@ export function installCommandText(manager, specs) {
 function gitStatus(rootDir) {
   try {
     return new Set(
-      execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: rootDir, encoding: 'utf8' })
+      execFileSync('git', [...GIT_SAFE, 'status', '--porcelain', '--untracked-files=all'], { cwd: rootDir, encoding: 'utf8' })
         .split('\n')
         .filter(Boolean),
     );

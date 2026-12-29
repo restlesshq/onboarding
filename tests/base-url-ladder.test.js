@@ -494,6 +494,54 @@ describe('an address is only checked when its file is committed and unchanged', 
     });
   }
 
+  it('does not take a tracked link for the file it points at', async () => {
+    git('init', '-q');
+    write('.gitignore', 'cache/\n');
+    write('cache/r.yaml', RENDER('api.widgetco.dev'));
+    fs.symlinkSync('cache/r.yaml', path.join(tmp, 'render.yaml'));
+    git('add', '.');
+    git('commit', '-q', '-m', 'a link');
+    // The link is tracked and unchanged. What it points at is ignored, and anyone can rewrite it.
+    write('cache/r.yaml', RENDER(SECRET_HOST));
+    const check = vi.fn(yes);
+    const res = await real({ check });
+    expect(check).not.toHaveBeenCalled();
+    expect(res.url).toBeNull();
+  });
+
+  it('asks git about the exact file name: `a?.md` is not `ab.md`', async () => {
+    git('init', '-q');
+    write('docs/ab.md', '# Docs\n');
+    // Ignored, so `git status` has nothing to say about it; only the name is left to tell them apart.
+    write('.gitignore', 'docs/a\\?.md\ndocs/a\\*.md\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'docs');
+    write('docs/a*.md', '# scratch\n');
+    write('docs/a?.md', `\`\`\`\ncurl https://${SECRET_HOST}/v1/pets\n\`\`\`\n`);
+    const { trackedUnchanged } = await import('../lib/base-url-ladder.js');
+    expect(trackedUnchanged(path.join(tmp, 'docs/ab.md'), tmp)).toBe(true);
+    expect(trackedUnchanged(path.join(tmp, 'docs/a?.md'), tmp)).toBe(false);
+    expect(trackedUnchanged(path.join(tmp, 'docs/a*.md'), tmp)).toBe(false);
+    const check = vi.fn(yes);
+    await real({ check });
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('asks from the repo root, so a folder cannot answer for itself, and needs a root to ask from', async () => {
+    git('init', '-q');
+    write('render.yaml', RENDER('api.widgetco.dev'));
+    git('add', '.');
+    git('commit', '-q', '-m', 'deploy');
+    const { trackedUnchanged, sourceCommitted } = await import('../lib/base-url-ladder.js');
+    expect(trackedUnchanged(path.join(tmp, 'render.yaml'), tmp)).toBe(true);
+    expect(trackedUnchanged(path.join(tmp, 'render.yaml'), null)).toBe(false);
+    // A file outside the root given is not this repo's to vouch for.
+    expect(trackedUnchanged(path.join(tmp, 'render.yaml'), path.join(tmp, 'docs'))).toBe(false);
+    expect(sourceCommitted({ file: path.join(tmp, 'render.yaml') }, { rootDir: tmp })).toBe(true);
+    expect(sourceCommitted({ file: path.join(tmp, 'render.yaml') })).toBe(false);
+    expect(sourceCommitted({ platform: true })).toBe(true);
+  });
+
   it('holds the spec file to the same rule for its plain-http servers', async () => {
     git('init', '-q');
     write('docs/openapi.json', JSON.stringify({ openapi: '3.0.3', servers: [{ url: 'http://api.widgetco.dev' }] }));

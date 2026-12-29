@@ -321,6 +321,10 @@ describe('the real bin, with settings that name a file that is not a spec', () =
       expect(res.status).not.toBe(0);
       nothingLeft();
       expect(res.stdout + res.stderr).not.toContain(CANARY);
+      // Not a word of the file is quoted back, not even the start a parser's own message would show.
+      const start = fs.readFileSync(path.join(world.repo, oasFile), 'utf8').slice(0, 8);
+      expect(res.stdout + res.stderr).not.toContain(start);
+      expect(res.stdout + res.stderr).toContain(oasFile);
     });
   }
 });
