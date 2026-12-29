@@ -185,7 +185,7 @@ function detectLocalPort(searchDir, language = 'javascript', framework = '') {
   //    accept an optional `export ` prefix and a trailing comment, and try
   //    the canonical `PORT` first before common alternatives.
   try {
-    const envFiles = fs.readdirSync(searchDir).filter((f) => /^\.env(\..+)?$/.test(f));
+    const envFiles = fs.readdirSync(searchDir).filter((f) => /^\.env(\.[\w.-]+)?$/.test(f));
     for (const name of ['PORT', 'SERVER_PORT', 'APP_PORT', 'API_PORT']) {
       const re = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*["']?(\\d{2,5})["']?`, 'm');
       for (const f of envFiles) {

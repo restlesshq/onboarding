@@ -22,6 +22,7 @@ import { readSpecForUpload } from '../lib/oas-bundle.js';
 import { loadOas } from '../lib/oas-auth.js';
 import { findTestCandidates, buildCurl } from '../lib/test-endpoint.js';
 import { safeWriteFileSync, safeMkdirSync, assertModelMayWrite } from '../lib/pathGuard.js';
+import { cleanText } from '../lib/clean-text.js';
 import { isInteractive } from '../lib/env.js';
 import { CLI_NAME } from '../lib/config.js';
 import {
@@ -1582,7 +1583,7 @@ export default async function generateOas({
     if (chosen) {
       onPhase?.('found', { oasFile: chosen.api.oasFile });
       update({ sub: { 0: 'done', 1: 'done', 2: 'done' }, status: 'done', message: [
-        `  ${green('✓')} Using ${bold(chosen.api.name)}: ${bold(chosen.api.oasFile)} ${dim(`(${chosen.endpoints} endpoint${chosen.endpoints === 1 ? '' : 's'})`)}.`,
+        `  ${green('✓')} Using ${bold(chosen.api.name)}: ${bold(cleanText(chosen.api.oasFile, { max: 300 }))} ${dim(`(${chosen.endpoints} endpoint${chosen.endpoints === 1 ? '' : 's'})`)}.`,
       ]});
       debug.log('generate-oas.reused', { oasFile: chosen.api.oasFile, endpoints: chosen.endpoints });
       if (unattended && (baseUrl || !chosen.api.baseUrl)) {
@@ -1772,7 +1773,7 @@ export default async function generateOas({
   // If the chosen API is already fully set up, short-circuit.
   if (selectedApi.isSetup && selectedExisting) {
     update({ sub: { 0: 'done', 1: 'done', 2: 'done' }, status: 'done', message: [
-      `  ${green('✓')} ${bold(selectedApi.name)} is already set up (${selectedExisting.oasFile}).`,
+      `  ${green('✓')} ${bold(selectedApi.name)} is already set up (${cleanText(selectedExisting.oasFile, { max: 300 })}).`,
       `  ${dim('Delete the entry from .restless/settings.json if you want to regenerate.')}`,
     ]});
     onPhase?.('found', { oasFile: selectedExisting.oasFile });

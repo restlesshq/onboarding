@@ -25,6 +25,7 @@ import { publicHttpsUrl } from '../lib/base-url-scan.js';
 import { agentAskLines, describeSources, SET_BASE_URL_LATER } from '../lib/base-url-ladder.js';
 import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { provisionProjectKey } from './prepare-account.js';
+import { cleanText } from '../lib/clean-text.js';
 import * as debug from '../lib/debug.js';
 import * as telemetry from '../lib/telemetry.js';
 
@@ -491,7 +492,7 @@ export async function runInitOas({
     debug.log('init-oas.done', { outcome: claim.outcome, endpoints: artifacts.endpoints, generated });
 
     console.log('');
-    console.log(`  ${green('✓')} Uploaded ${bold(api.oasFile)} ${dim(`(${plural(artifacts.endpoints, 'endpoint')})`)}.`);
+    console.log(`  ${green('✓')} Uploaded ${bold(cleanText(api.oasFile, { max: 300 }))} ${dim(`(${plural(artifacts.endpoints, 'endpoint')})`)}.`);
     if (claim.outcome === 'claimed') console.log(`  ${green('✓')} Connected to the Restless account ${bold(account)}.`);
     if (envRel) {
       // A key that was already there and is now gone is a change to a file
