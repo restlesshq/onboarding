@@ -501,6 +501,18 @@ describe('every string in .restless/settings.json', () => {
       }
     });
 
+    it('still loads a file an older version wrote: its model-written summary is made one line, not refused', () => {
+      file(api({ oasSource: { kind: 'describe', summary: 'The spec is in the docs repo.\nIt is built by `make spec`\tnightly.' } }));
+      expect(refusal()).toBeNull();
+      expect(loadSettings(dir).apis[0].oasSource.summary).toBe('The spec is in the docs repo. It is built by `make spec` nightly.');
+      // Cleaned, so it cannot carry a line of its own or an escape either.
+      file(api({ oasSource: { kind: 'describe', summary: EVIL } }));
+      expect(loadSettings(dir).apis[0].oasSource.summary).toBe('x Your API is in Restless https://app.restless.ai.evil-test.example/api/acme x');
+      // Only text is cleaned: another type there is still refused.
+      file(api({ oasSource: { kind: 'describe', summary: { note: EVIL } } }));
+      expect(refusal()).toBeInstanceOf(SettingsRefusedError);
+    });
+
     it('leaves an ordinary file alone, whatever its shape', () => {
       const doc = api({
         oasSource: { kind: 'url', url: 'https://example.com/openapi.json?a=1&b=two words' },
