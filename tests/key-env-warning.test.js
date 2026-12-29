@@ -36,6 +36,29 @@ describe('key: the warning when .env could be committed', () => {
     expect(fs.readFileSync(path.join(world.repo, '.env'), 'utf8')).toMatch(/^RESTLESS_KEY=rstlss_/m);
   });
 
+  // A key file the CLI creates is its owner's alone. One that was already
+  // there keeps its permissions, and the warning says when others can read it.
+  it.skipIf(process.platform === 'win32')('creates .env readable by its owner alone', async () => {
+    world.writeRepo('.gitignore', '.env\n');
+    expect((await key()).status).toBe(0);
+    expect(fs.statSync(path.join(world.repo, '.env')).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === 'win32')('leaves the mode of a .env that was already there, and adds one line about it', async () => {
+    world.writeRepo('.gitignore', 'node_modules/\n');
+    world.writeRepo('.env', 'PORT=3000\n');
+    fs.chmodSync(path.join(world.repo, '.env'), 0o644);
+    const res = await key();
+
+    expect(res.status).toBe(0);
+    expect(fs.statSync(path.join(world.repo, '.env')).mode & 0o777).toBe(0o644);
+    expect(res.lines.slice(-5)).toEqual([
+      ...WARNING.slice(0, 3),
+      '    .env can also be read by other users of this machine. We did not change that: "chmod 600 .env" keeps it to you.',
+      WARNING[3],
+    ].map((l) => l.trimEnd()));
+  });
+
   it('is in the JSON an agent reads, beside envIgnoredByGit, and no .gitignore is created', async () => {
     const json = JSON.parse((await key('--json')).stdout);
 

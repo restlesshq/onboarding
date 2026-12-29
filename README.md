@@ -477,7 +477,16 @@ key is written and again as the last thing above the final lines:
 A `.env` that is already committed gets the same warning with the fix for that
 case (`git rm --cached .env`, then ignore it). With `--json` the warning is in
 `envWarning`, with `envIgnoredByGit: false`, and `envTrackedByGit: true` when
-the file is tracked. `npx restless key` warns the same way.
+the file is tracked. `npx restless key` warns the same way, and so does the
+guided `npx restless init`: its final checks show the warning and the line to
+add, and never offer to edit `.gitignore` for you.
+
+A `.env` the CLI creates is readable by you alone (mode `600`). One that was
+already there keeps its permissions; if other users of the machine can read it,
+the warning gains a line saying so, with the `chmod 600` to run yourself. If
+the `.env` already held a `RESTLESS_KEY` that matches no project this machine
+set up, the key is replaced and the output says so (`envKeyReplaced` in
+`--json`).
 
 If the dashboard's session can't take the project (the token expired mid-run,
 was replaced by a newer command, or was already used), your work is not thrown
@@ -486,11 +495,15 @@ away: the spec is uploaded, and the command prints the claim link
 as soon as it finds out, not only at the end, and while the page can still be
 told, it says to look in your terminal for the link.
 
+A command from your dashboard never connects a project whose OpenAPI file did
+not upload. `init:oas`, `init <token>` under a coding agent and the guided
+`init <token>` all stop first, say why, and leave the command unused, so you
+can run it again once the file is there.
+
 ## The production base URL
 
-Setup finds your API's public address itself, so you are not left to type it
-into the dashboard afterwards. It looks in this order, strongest evidence
-first:
+Setup finds your API's public address itself, so you are not left to add it
+afterwards. It looks in this order, strongest evidence first:
 
  1. **Your OpenAPI file.** A public `https` address in `servers` is taken as
     written. A plain `http` one is not: its `https` twin is tried like any
@@ -529,7 +542,20 @@ since the name may be someone else's. Otherwise:
    agent is told to look further, then ask you in chat, then pass your answer
    in: `servers[0].url` in the playbook, `npx restless update --base-url <url>`
    after `init:oas`.
- - If that fails too, your dashboard asks.
+ - If that fails too, nothing is recorded. Set it when you know it:
+
+   ```
+   npx restless update --base-url https://api.example.com
+   ```
+
+   Run it in the repo the CLI set up: it finds the project through
+   `.restless/settings.json` there, and has no other way to reach one. It
+   saves the address in that file. In a spec the CLI wrote
+   it also sets `servers[0].url` and pushes the spec. A spec you wrote is never
+   edited: put the address under `servers` there, then run
+   `npx restless update --refresh`. Either way it tells you whether Restless
+   got the change; a machine that has not been authorized yet is told to run
+   `npx restless update` in a terminal once.
 
 What it will not do:
 

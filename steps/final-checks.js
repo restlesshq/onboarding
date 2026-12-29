@@ -3,7 +3,8 @@ import path from 'path';
 import { bold, dim, green, yellow, red, cyan, orange, ask, askYesNo, waitForKey } from '../lib/ui.js';
 import { loadSettings } from '../lib/settings.js';
 import { getSdkLineSpec } from '../lib/setup-context.js';
-import { safeWriteFileSync, safeAppendFileSync } from '../lib/pathGuard.js';
+import { safeWriteFileSync } from '../lib/pathGuard.js';
+import { isGitIgnored } from '../lib/project.js';
 import { runAI, loadPrompt, languagePromptVars } from '../lib/ai.js';
 import { extractJson } from '../lib/extract-json.js';
 import { brand } from '../lib/ui.js';
@@ -233,23 +234,44 @@ function ownerIdRow(fields) {
   };
 }
 
-// .gitignore covers .env. Only relevant when we created the .env file
-// ourselves - if the user already had one, we trust they manage it.
-// Returns null when the check doesn't apply.
+// Whether git would let the .env we created into a commit. Only relevant when
+// we created that file ourselves - if the user already had one, we trust they
+// manage it. Returns null when the check doesn't apply.
+//
+// Warned about, never repaired. A repo's .gitignore is its owner's to edit, so
+// this row has no `fix`: setup does not offer to change the file, and nothing
+// here writes to it. What it owes the person is a warning that says why it
+// matters and the one line to add. `advisory` keeps it out of the fix prompts
+// and stops it painting the step as failed.
 function gitignoreRow(ctx) {
+  if (!ctx.createdEnvFile) return null;
   const gi = path.join(ctx.installDir, '.gitignore');
-  if (!ctx.createdEnvFile || !fs.existsSync(gi)) return null;
-  let giContent = '';
-  try { giContent = fs.readFileSync(gi, 'utf8'); } catch {}
-  const covered = /(^|\n)\.env(\s|$|\/)/.test(giContent);
+  // Git's own answer where there is one: it knows about a .gitignore further
+  // up, a global ignore file, and a repo that has no .gitignore at all.
+  let covered = isGitIgnored(ctx.envFile || path.join(ctx.installDir, '.env'), ctx.installDir);
+  if (covered === null) {
+    if (!fs.existsSync(gi)) return null;
+    let giContent = '';
+    try { giContent = fs.readFileSync(gi, 'utf8'); } catch {}
+    covered = /(^|\n)\.env(\s|$|\/)/.test(giContent);
+  }
+  if (covered) return { kind: 'gitignore', ok: true, label: '.gitignore covers .env', detail: '.env is ignored' };
   return {
     kind: 'gitignore',
-    ok: covered,
+    ok: false,
+    advisory: true,
     label: '.gitignore covers .env',
-    detail: covered ? '.env is ignored' : red('.env is not ignored - your key could land in git'),
-    fix: covered ? null : () => safeAppendFileSync(gi, '\n.env\n'),
+    detail: GITIGNORE_WARNING.map((line, i) => (i ? line : red(line))).join('\n      '),
   };
 }
+
+/** What the person is told when the .env setup created is not ignored by git. */
+export const GITIGNORE_WARNING = [
+  '.env holds your RESTLESS_KEY and git is not ignoring it.',
+  'Committing it would expose the key to anyone who can read the repo.',
+  'We did not change .gitignore. To fix it, add this line to it yourself:',
+  '  .env',
+];
 
 // Redacted fields (informational - no fail state).
 function redactRow(ctx) {

@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { envKeyCheck } from '../lib/env-git.js';
+import { envKeyCheck, readableByOthers } from '../lib/env-git.js';
 import { plain } from './helpers/onboarding-stub.js';
 
 // `key` and `init:oas` write RESTLESS_KEY to an env file, often under a coding
@@ -16,6 +16,9 @@ describe('envKeyCheck', () => {
     const file = path.join(repo, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, content);
+    // As the CLI creates an env file: its owner's alone. The cases about one
+    // other users can read set that themselves.
+    if (path.basename(file).startsWith('.env')) fs.chmodSync(file, 0o600);
     return file;
   };
   const snapshot = () => `${git('status', '--porcelain', '--untracked-files=all')}\n${fs.readdirSync(repo).sort().join(',')}`;
@@ -50,6 +53,38 @@ describe('envKeyCheck', () => {
         + 'Fix: add .env to .gitignore before the next commit. '
         + 'If you are a coding agent: pass this warning on to your user, and do not stage or commit .env.',
     });
+  });
+
+  // An env file that was already there keeps its permissions. When they let
+  // other users of the machine read the key, the warning says so and no more.
+  it.skipIf(process.platform === 'win32')('adds one line when other users can read the file, and leaves its mode alone', () => {
+    write('.gitignore', 'node_modules/\n');
+    const env = write('.env', 'RESTLESS_KEY=rstlss_x\n');
+    fs.chmodSync(env, 0o644);
+    const before = snapshot();
+    const check = envKeyCheck(env, repo, '.env');
+    expect(check.lines.map(plain)).toEqual([
+      '  ! WARNING: .env holds your RESTLESS_KEY and git is not ignoring it.',
+      '    Committing .env would expose the key to anyone who can read the repo.',
+      '    Fix: add .env to .gitignore before the next commit.',
+      '    .env can also be read by other users of this machine. We did not change that: "chmod 600 .env" keeps it to you.',
+      '    If you are a coding agent: pass this warning on to your user, and do not stage or commit .env.',
+    ]);
+    expect(check.json.envWarning).toContain('.env can also be read by other users of this machine.');
+    expect(fs.statSync(env).mode & 0o777).toBe(0o644);
+    expect(snapshot()).toBe(before);
+  });
+
+  it.skipIf(process.platform === 'win32')('reads permissions, for group and for everyone else', () => {
+    const env = write('.env', 'RESTLESS_KEY=rstlss_x\n');
+    expect(readableByOthers(env)).toBe(false);
+    fs.chmodSync(env, 0o640);
+    expect(readableByOthers(env)).toBe(true);
+    fs.chmodSync(env, 0o604);
+    expect(readableByOthers(env)).toBe(true);
+    fs.chmodSync(env, 0o700);
+    expect(readableByOthers(env)).toBe(false);
+    expect(readableByOthers(path.join(repo, 'nope'))).toBe(false);
   });
 
   it('names the file as the output does, for one that is not at the repo root', () => {

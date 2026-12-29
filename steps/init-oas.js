@@ -22,7 +22,7 @@ import {
 import { announceAccount, ACCOUNT_CHECK_FAILED } from './init-token.js';
 import generateOas from './generate-oas.js';
 import { publicHttpsUrl } from '../lib/base-url-scan.js';
-import { agentAskLines, describeSources } from '../lib/base-url-ladder.js';
+import { agentAskLines, describeSources, SET_BASE_URL_LATER } from '../lib/base-url-ladder.js';
 import { describeBaseUrlFix } from '../lib/spec-base-url.js';
 import { provisionProjectKey } from './prepare-account.js';
 import * as debug from '../lib/debug.js';
@@ -446,16 +446,17 @@ export async function runInitOas({
     // The base URL as it ended up, and when there is none, what a coding
     // agent is to do about it: look, then ask its user, then pass it in.
     // After the claim that is `update --base-url`, which saves it in the repo
-    // and says whether it reached the dashboard.
+    // and says whether it reached Restless. Nothing here points at the
+    // dashboard: it has no field for this.
     const search = oasResult.baseUrlSearch || null;
     const baseUrl = (artifacts.baseUrlFix?.outcome === 'rewritten' && artifacts.baseUrlFix.baseUrl) || oasResult.domain || null;
     const baseUrlNext = baseUrl ? null : agentAskLines(search, {
-      passWith: `npx ${CLI_NAME} update --base-url <url> (it says whether the dashboard got it; if not, give your user the URL to enter there)`,
+      passWith: `${SET_BASE_URL_LATER} (it says whether Restless got the URL and, if not, what is left to do: pass that on to your user)`,
     });
     const tellAboutBaseUrl = () => {
       if (baseUrl) return;
       if (readByAgent()) for (const line of baseUrlNext) console.log(line);
-      else console.log(`  ${yellow('!')} No production base URL was recorded. Add it in your dashboard, or run ${cyan(`npx ${CLI_NAME} update --base-url <url>`)}.`);
+      else console.log(`  ${yellow('!')} No production base URL was recorded. To set it, run ${cyan(SET_BASE_URL_LATER)}`);
       console.log('');
     };
 
@@ -482,6 +483,7 @@ export async function runInitOas({
         baseUrlNext: baseUrlNext.join('\n'),
       }),
       envFile: envRel,
+      ...(project.replacedStaleKey && { envKeyReplaced: true }),
       envIgnoredByGit: envGit.ignored,
       ...envGit.json,
     };
@@ -491,7 +493,12 @@ export async function runInitOas({
     console.log(`  ${green('✓')} Uploaded ${bold(api.oasFile)} ${dim(`(${plural(artifacts.endpoints, 'endpoint')})`)}.`);
     if (claim.outcome === 'claimed') console.log(`  ${green('✓')} Connected to the Restless account ${bold(account)}.`);
     if (envRel) {
-      console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
+      // A key that was already there and is now gone is a change to a file
+      // that was theirs, so it is said, the way `key` says it.
+      if (project.replacedStaleKey) {
+        console.log(`  ${yellow('!')} Replaced the RESTLESS_KEY that was in ${bold(envRel)}: it doesn't match any project this machine set up.`);
+      }
+      console.log(`  ${green('✓')} ${project.reusedKey ? 'Using the RESTLESS_KEY already in' : project.replacedStaleKey ? 'The new RESTLESS_KEY is in' : 'RESTLESS_KEY is in'} ${bold(envRel)}.`);
     }
     console.log(`  ${dim('Commit the .restless/ folder with your code. Keep the key out of git.')}`);
     console.log('');

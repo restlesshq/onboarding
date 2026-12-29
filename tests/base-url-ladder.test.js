@@ -2,11 +2,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CLI_NAME } from '../lib/config.js';
 
 import {
   findBaseUrl, fromSpecServers, httpTwinsFromSpec, isPrivateAddress, answers, rankCandidates, decide, guessesFrom,
   describeSources, verifyHunted, knownForPrompt, removePathOverlap, dropDoubledMount, endpointPaths,
-  sourceNote, agentAskLines,
+  sourceNote, agentAskLines, SET_BASE_URL_LATER,
 } from '../lib/base-url-ladder.js';
 
 let tmp;
@@ -496,6 +497,19 @@ describe('what a coding agent is told when no address was recorded', () => {
     expect(lines[2]).toBe('If you are still not sure, ask your user in chat: "What is the public production URL of this API?" Do not guess, and never use localhost or a staging address.');
     expect(lines[3]).toBe(`Then run: ${passWith}`);
     expect(lines).toHaveLength(5);
+  });
+
+  // The dashboard has no field for a base URL once setup is over, so the only
+  // thing these lines may point at is the command that does set it.
+  it('names the command for later, and never sends anyone to the dashboard', () => {
+    // Named as the running bin is named; the real bin's wording is pinned in init-oas.test.js.
+    expect(SET_BASE_URL_LATER).toBe(`npx ${CLI_NAME} update --base-url <url>`);
+    const guesses = [{ url: 'https://app.widgetco.dev', sources: ['Vercel'] }];
+    for (const result of [null, { guesses: [], tie: false }, { guesses, tie: true }]) {
+      const lines = agentAskLines(result, { passWith });
+      expect(lines.at(-1)).toBe(`If your user says there is no public URL yet, leave it. When there is one, this sets it: npx ${CLI_NAME} update --base-url <url>`);
+      expect(lines.join('\n')).not.toMatch(/dashboard/i);
+    }
   });
 
   it('lists the guesses, and says so when it is a tie', () => {

@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { analyzeOwnerId, ownerIdLooksRisky, runChecks } from '../steps/final-checks.js';
+import { execFileSync } from 'child_process';
+import { analyzeOwnerId, ownerIdLooksRisky, runChecks, GITIGNORE_WARNING } from '../steps/final-checks.js';
 import { setGitRoot } from '../lib/pathGuard.js';
 import { generate } from '../lib/sdk-writers/javascript.js';
 
@@ -294,7 +295,9 @@ app.use(sdk.setup((req) => ({
     expect(rows.find((r) => r.kind === 'owner-id').ok).toBe(true);
   });
 
-  it('flags missing .gitignore coverage and exposes a fix when we created .env', () => {
+  // The repo's .gitignore is its owner's to edit. Setup warns and shows the
+  // line to add; it never offers to add it, so the row has nothing to run.
+  it('warns when the .env we created is not ignored, and offers no fix', () => {
     const block = generate(ctxFor(), {
       module: 'cjs', framework: 'express', appVar: 'app', credentialExpr: 'auth',
     });
@@ -303,9 +306,54 @@ app.use(sdk.setup((req) => ({
     const rows = runChecks(ctxFor({ createdEnvFile: true }));
     const gi = rows.find((r) => r.kind === 'gitignore');
     expect(gi.ok).toBe(false);
-    expect(typeof gi.fix).toBe('function');
-    gi.fix();
-    expect(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8')).toContain('.env');
+    expect(gi.fix).toBeUndefined();
+    // Reported, not repaired: no "Fix this now?" prompt, and the step is not failed.
+    expect(gi.advisory).toBe(true);
+    const said = gi.detail.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map((l) => l.replace(/^ {6}/, ''));
+    expect(said).toEqual(GITIGNORE_WARNING);
+    expect(said).toEqual([
+      '.env holds your RESTLESS_KEY and git is not ignoring it.',
+      'Committing it would expose the key to anyone who can read the repo.',
+      'We did not change .gitignore. To fix it, add this line to it yourself:',
+      '  .env',
+    ]);
+    expect(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8')).toBe('node_modules\n');
+  });
+
+  it('says nothing more than "ignored" when .gitignore already covers .env', () => {
+    const block = generate(ctxFor(), {
+      module: 'cjs', framework: 'express', appVar: 'app', credentialExpr: 'auth',
+    });
+    writeSource(`const app = require('express')();\n${block}`);
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules\n.env\n');
+    const gi = runChecks(ctxFor({ createdEnvFile: true })).find((r) => r.kind === 'gitignore');
+    expect(gi).toMatchObject({ ok: true, detail: '.env is ignored' });
+    expect(gi.fix).toBeUndefined();
+    expect(gi.advisory).toBeUndefined();
+  });
+
+  it('asks git itself in a git repo: no .gitignore at all still gets the warning', () => {
+    const block = generate(ctxFor(), {
+      module: 'cjs', framework: 'express', appVar: 'app', credentialExpr: 'auth',
+    });
+    writeSource(`const app = require('express')();\n${block}`);
+    execFileSync('git', ['init', '-q', dir], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(dir, '.env'), 'RESTLESS_KEY=x\n');
+    const ctx = ctxFor({ createdEnvFile: true, envFile: path.join(dir, '.env') });
+    const bare = runChecks(ctx).find((r) => r.kind === 'gitignore');
+    expect(bare).toMatchObject({ ok: false, advisory: true });
+    expect(bare.fix).toBeUndefined();
+    expect(fs.existsSync(path.join(dir, '.gitignore'))).toBe(false);
+    // The person adds the line themselves, and the next check sees it.
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.env\n');
+    expect(runChecks(ctx).find((r) => r.kind === 'gitignore').ok).toBe(true);
+  });
+
+  it('never writes to .gitignore, and never prompts about it', () => {
+    const source = fs.readFileSync(new URL('../steps/final-checks.js', import.meta.url), 'utf8');
+    expect(source).not.toContain('safeAppendFileSync');
+    const row = source.slice(source.indexOf('function gitignoreRow'), source.indexOf('export const GITIGNORE_WARNING'));
+    expect(row).not.toMatch(/fix:|writeFile|appendFile|askYesNo/);
   });
 
   it('skips the .gitignore check when we did not create the .env file', () => {
@@ -431,7 +479,8 @@ export default defineConfig({
     const rows = runChecks(ctxFor({ createdEnvFile: true }));
     const gi = rows.find((r) => r.kind === 'gitignore');
     expect(gi.ok).toBe(false);
-    expect(typeof gi.fix).toBe('function');
+    expect(gi.advisory).toBe(true);
+    expect(gi.fix).toBeUndefined();
   });
 });
 
