@@ -291,10 +291,12 @@ export default async function installSdk({
     ]});
   } else {
     const defaultCmd = installCommandFor(guideLanguage);
-    const cdPrefix = installDirRel !== '.' ? `cd ${installDirRel} && ` : '';
     // Keep the step intro visible above the prompt - just advance the cursor.
     update({ activeSub: 0 });
-    const cmd = await terminalPrompt(cdPrefix + defaultCmd);
+    // The command is ours, or what the person typed over it. The folder is
+    // not part of it: a folder name comes from the repo, and this line is run
+    // by a shell. It is the working directory instead (below).
+    const cmd = await terminalPrompt(defaultCmd);
 
     update({ activeSub: 0, message: [
       `  Installing ${bold(sdkName)} in ${installLocation}…`,
@@ -307,8 +309,7 @@ export default async function installSdk({
       language: guideLanguage,
     });
     try {
-      // Use packageDir as cwd so the `cd ...` prefix resolves correctly.
-      execSync(cmd, { cwd: packageDir, stdio: 'pipe', shell: true });
+      execSync(cmd, { cwd: installDir, stdio: 'pipe', shell: true });
     } catch {
       // Install warnings can trip non-zero exits; the verify step below catches
       // a genuine failure.

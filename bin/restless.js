@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
 import { bold, dim, green, red, cyan, yellow, orange, brand, white, muted, ask, askYesNo, startSpinner, singleSelect, actionPicker, typeLine, typeOut, inlineStatus, waitForKey, animateLogoIn, printLogo, suppressInput, clearScreen, setLogoSubtitle, isAbortKey } from '../lib/ui.js';
 import { runAI, loadPrompt, languagePromptVars, setProvider } from '../lib/ai.js';
 import { createPlanManager } from '../lib/runner.js';
@@ -1682,7 +1682,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   let raw = null;
   try {
-    raw = execSync(`curl -i -sS --max-time 10 ${JSON.stringify(target)}`, {
+    raw = execFileSync('curl', ['-i', '-sS', '--max-time', '10', '--url', target], {
       encoding: 'utf8', timeout: 12000, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch {
