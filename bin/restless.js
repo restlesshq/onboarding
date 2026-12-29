@@ -1683,7 +1683,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
 
   let raw = null;
   try {
-    raw = execFileSync('curl', ['-i', '-sS', '--max-time', '10', '--url', target], {
+    raw = execFileSync('curl', ['-g', '-i', '-sS', '--max-time', '10', '--url', target], {
       encoding: 'utf8', timeout: 12000, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch {
