@@ -70,6 +70,15 @@ nothing is uploaded. If your real spec is git-ignored on purpose (a generated
 file, say), take it out of `.gitignore`, or copy it to a path git does not
 ignore and run `npx restless update --oas <that file>`.
 
+What gets uploaded, so there are no surprises:
+
+ - "Has `openapi` or `swagger` at the top" is the whole test for being an
+   OpenAPI document. A file with that key is sent as it is written, with
+   everything else in it, comments included. Keep nothing in a spec file that
+   you would not put on your docs site.
+ - The git-ignore rule needs git. In a folder with no `.git`, nothing is
+   "ignored", and every other rule above still applies.
+
 # One API, several spec files
 
 A Restless project is one API with one spec. If yours is split across several
@@ -324,8 +333,9 @@ in for your project, for the agent you're using to do in the open.
 # Always the newest version
 
 npm does this for you. A plain `npx restless` asks the registry for the latest
-version each time and runs it, even when an older copy is in its cache (npm 9
-and later; this package needs Node 22.19 or newer, which comes with npm 10).
+version each time and runs it, even when an older copy is in its cache (tested
+with npm 9.9, 10.9 and 11.19; this package needs Node 22.19 or newer, which
+comes with npm 10).
 
 The CLI itself never downloads or starts another copy. It only tells you when
 it can see that it is old: each command asks the npm registry what the latest
