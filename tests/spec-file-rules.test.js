@@ -77,6 +77,35 @@ describe('the file a spec is read from', () => {
     refused('broken.yaml', 'could not be read as YAML');
   });
 
+  it('reads a spec the way the rest of the CLI and the server do: an unquoted colon in an `example` is not a refusal', async () => {
+    const yamlSpec = [
+      'openapi: 3.0.3',
+      'info: { title: Pets, version: "1" }',
+      'paths:',
+      '  /pets:',
+      '    get:',
+      '      responses:',
+      '        "404":',
+      '          description: missing',
+      '          content:',
+      '            application/json:',
+      '              schema:',
+      '                type: string',
+      '                example: Error: not found',
+      '',
+    ].join('\n');
+    const { parseOas } = await import('../lib/oas-parse.js');
+    const yaml = (await import('js-yaml')).default;
+    expect(() => yaml.load(yamlSpec)).toThrow();
+    expect(parseOas(yamlSpec, 'yaml').ok).toBe(true);
+    write('openapi.yaml', yamlSpec);
+    // Sent as it was written: the server makes the same repair when it reads it.
+    expect(read('openapi.yaml')).toEqual({ ok: true, raw: yamlSpec, format: 'yaml', bundled: false });
+    // The same shape with no `openapi` at the top is still not a spec.
+    write('notes.yaml', `title: Pets\n  example: Error: ${CANARY}\n`);
+    expect(read('notes.yaml').ok).toBe(false);
+  });
+
   it('is not a file git ignores, and the refusal says what to do', () => {
     write('local.secrets.json', SECRETS);
     write('generated/openapi.json', SPEC);
