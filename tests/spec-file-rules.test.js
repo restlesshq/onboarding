@@ -1,0 +1,210 @@
+// The file a spec is read from is held to the same rules as a `$ref`, and
+// has to be an OpenAPI document, before anything is uploaded: on every path
+// that uploads. `oasFile` comes from `.restless/settings.json`, which comes
+// with the repo, and `.env` is a file too.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { setGitRoot } from '../lib/pathGuard.js';
+import { readSpecForUpload } from '../lib/oas-bundle.js';
+import { uploadPendingArtifacts } from '../lib/project-init.js';
+import { pushOas } from '../lib/project-sync.js';
+import { createWorld, SPEC, TOKEN } from './helpers/onboarding-stub.js';
+
+const CANARY = 'canary-password-8c1f';
+const ENV = `DATABASE_URL=postgres://app:${CANARY}@db.internal/app\nRESTLESS_KEY=rk_live_${CANARY}\n`;
+const SECRETS = JSON.stringify({ stripe: { secret: CANARY }, db: { password: CANARY } });
+
+describe('the file a spec is read from', () => {
+  let base, repo;
+  const write = (rel, body) => {
+    const abs = path.join(repo, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, typeof body === 'string' ? body : JSON.stringify(body));
+    return abs;
+  };
+  const read = (rel) => readSpecForUpload(path.join(repo, rel), rel);
+  const refused = (rel, why) => {
+    const res = read(rel);
+    expect(res.ok, rel).toBe(false);
+    expect(res.raw, rel).toBeUndefined();
+    expect(res.error, rel).toContain(rel);
+    expect(res.error, rel).toContain(why);
+    expect(res.error, rel).toContain('Nothing was uploaded');
+    expect(JSON.stringify(res), rel).not.toContain(CANARY);
+    return res;
+  };
+
+  beforeEach(() => {
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-specfile-')));
+    repo = path.join(base, 'repo');
+    fs.mkdirSync(repo);
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    setGitRoot(repo);
+    write('.gitignore', '.env\nlocal.secrets.json\ngenerated/\n');
+  });
+  afterEach(() => {
+    setGitRoot(null);
+    vi.restoreAllMocks();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it('is a spec file by name: not a dotfile, and .yaml, .yml or .json', () => {
+    write('.env', ENV);
+    write('.secrets.yaml', `password: ${CANARY}\n`);
+    write('notes.txt', `openapi: 3.0.3\npassword: ${CANARY}\n`);
+    write('id_rsa', CANARY);
+    refused('.env', 'is a dotfile');
+    refused('.secrets.yaml', 'is a dotfile');
+    refused('notes.txt', 'is not a .yaml, .yml or .json file');
+    refused('id_rsa', 'is not a .yaml, .yml or .json file');
+  });
+
+  it('is an OpenAPI document: an object with `openapi` or `swagger` at the top', () => {
+    write('config.json', { db: { password: CANARY } });
+    write('list.json', [CANARY]);
+    write('words.yaml', `just some words ${CANARY}\n`);
+    write('empty.yaml', '');
+    for (const rel of ['config.json', 'list.json', 'words.yaml', 'empty.yaml']) refused(rel, 'is not an OpenAPI document');
+  });
+
+  it('is never sent when it does not parse', () => {
+    write('broken.json', `{ "openapi": "3.0.3", "password": "${CANARY}" `);
+    write('broken.yaml', `openapi: 3.0.3\n  bad: [indent\npassword: ${CANARY}\n`);
+    refused('broken.json', 'could not be read as JSON');
+    refused('broken.yaml', 'could not be read as YAML');
+  });
+
+  it('is not a file git ignores, and the refusal says what to do', () => {
+    write('local.secrets.json', SECRETS);
+    write('generated/openapi.json', SPEC);
+    refused('local.secrets.json', 'is ignored by git');
+    const res = refused('generated/openapi.json', 'is ignored by git');
+    expect(res.error).toContain('take it out of .gitignore');
+  });
+
+  it('is inside the repo, by real path', () => {
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'openapi.json'), SPEC);
+    fs.symlinkSync(path.join(outside, 'openapi.json'), path.join(repo, 'linked.json'));
+    fs.symlinkSync('loop.json', path.join(repo, 'loop.json'));
+    refused('linked.json', 'is outside this repo');
+    refused('loop.json', 'is a link that loops back on itself');
+    const direct = readSpecForUpload(path.join(outside, 'openapi.json'), 'outside/openapi.json');
+    expect(direct.ok).toBe(false);
+    expect(direct.error).toContain('is outside this repo');
+  });
+
+  it('lets a real spec through as it was written, yaml, json and Swagger 2', () => {
+    write('docs/openapi.json', SPEC);
+    write('docs/openapi.yaml', 'openapi: 3.1.0\ninfo: { title: Pets, version: "1" }\npaths: {}\n');
+    write('docs/swagger.yml', 'swagger: "2.0"\ninfo: { title: Pets, version: "1" }\npaths: {}\n');
+    expect(read('docs/openapi.json')).toEqual({ ok: true, raw: SPEC, format: 'json', bundled: false });
+    expect(read('docs/openapi.yaml')).toMatchObject({ ok: true, format: 'yaml', bundled: false });
+    expect(read('docs/swagger.yml')).toMatchObject({ ok: true, format: 'yaml', bundled: false });
+  });
+
+  it('lets our own spec through when the person keeps .restless/ out of git', () => {
+    fs.appendFileSync(path.join(repo, '.gitignore'), '.restless/\n');
+    write('.restless/openapi.json', SPEC);
+    write('.restless/secrets.json', SECRETS);
+    expect(read('.restless/openapi.json')).toMatchObject({ ok: true, raw: SPEC });
+    refused('.restless/secrets.json', 'is not an OpenAPI document');
+  });
+
+  it('a file the person names from outside the repo, to be copied in, is held to every rule but where it is', () => {
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'openapi.json'), SPEC);
+    fs.writeFileSync(path.join(outside, '.env'), ENV);
+    fs.writeFileSync(path.join(outside, 'config.json'), SECRETS);
+    expect(readSpecForUpload(path.join(outside, 'openapi.json'), 'openapi.json', { named: true })).toMatchObject({ ok: true, raw: SPEC });
+    expect(readSpecForUpload(path.join(outside, '.env'), '.env', { named: true }).error).toContain('is a dotfile');
+    expect(readSpecForUpload(path.join(outside, 'config.json'), 'config.json', { named: true }).error).toContain('is not an OpenAPI document');
+  });
+
+  // The two functions every upload goes through.
+  describe('nothing is posted', () => {
+    const settings = (oasFile) => write('.restless/settings.json', { version: 1, apis: [{ name: 'Pets', rootDir: '.', oasFile, projectId: 'p1' }] });
+
+    for (const [oasFile, body] of [['.env', ENV], ['local.secrets.json', SECRETS], ['config.yaml', `password: ${CANARY}\n`]]) {
+      it(`by setup, key or login (the staged upload) for ${oasFile}`, async () => {
+        write(oasFile, body);
+        settings(oasFile);
+        const fetchImpl = vi.fn(async () => new Response('{}', { status: 201 }));
+        const res = await uploadPendingArtifacts({ rootDir: repo, projectId: 'p1', setupKey: 'sk1', fetchImpl });
+        expect(res.oas).toBe('failed');
+        expect(res.error).toContain(oasFile);
+        expect(res.error).toContain('Nothing was uploaded');
+        for (const call of fetchImpl.mock.calls) {
+          expect(String(call[0])).not.toMatch(/\/oas$/);
+          expect(JSON.stringify(call[1]?.body ?? '')).not.toContain(CANARY);
+        }
+      });
+
+      it(`by update or update --refresh (the push) for ${oasFile}`, async () => {
+        write(oasFile, body);
+        const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+        const res = await pushOas({ rootDir: repo, oasFile, projectId: 'p1', token: 't' });
+        expect(res.ok).toBe(false);
+        expect(res.error).toContain(oasFile);
+        expect(spy).not.toHaveBeenCalled();
+      });
+    }
+  });
+});
+
+describe('the real bin, with settings that name a file that is not a spec', () => {
+  let world;
+  beforeEach(async () => {
+    world = await createWorld();
+    world.mappedRepo();
+    world.installCodex();
+    world.writeRepo('.gitignore', '.env\nlocal.secrets.json\n');
+    world.writeRepo('.env', ENV);
+    world.writeRepo('local.secrets.json', SECRETS);
+  });
+  afterEach(async () => { await world.close(); });
+
+  const point = (oasFile) => world.writeRepo('.restless/settings.json', {
+    apis: [{ name: 'Pets', rootDir: '.', oasFile, language: 'javascript', oasSource: { kind: 'found', path: oasFile } }],
+  });
+  const nothingLeft = () => {
+    expect(world.calls.filter((c) => c.route === 'oas')).toEqual([]);
+    expect(JSON.stringify(world.calls)).not.toContain(CANARY);
+  };
+
+  for (const oasFile of ['.env', 'local.secrets.json']) {
+    it(`init:oas does not upload ${oasFile}, claim, or print the done line`, async () => {
+      point(oasFile);
+      const res = await world.run(['init:oas', TOKEN]);
+      expect(res.status).not.toBe(0);
+      nothingLeft();
+      expect(world.calls.filter((c) => c.route === 'claim')).toEqual([]);
+      expect(res.stdout).not.toContain('Your API is in Restless');
+      expect(res.stdout + res.stderr).not.toContain(CANARY);
+    });
+
+    it(`key and then login do not upload ${oasFile}`, async () => {
+      point(oasFile);
+      const key = await world.run(['key', '--json']);
+      nothingLeft();
+      const login = await world.run(['login', '--json']);
+      nothingLeft();
+      const said = `${key.stdout}${key.stderr}${login.stdout}${login.stderr}`;
+      expect(said).not.toContain(CANARY);
+      expect(said).not.toContain('"oas": "uploaded"');
+      expect(said).toContain(oasFile);
+    });
+
+    it(`register does not take ${oasFile}`, async () => {
+      const res = await world.run(['register', '--oas', oasFile]);
+      expect(res.status).not.toBe(0);
+      nothingLeft();
+      expect(res.stdout + res.stderr).not.toContain(CANARY);
+    });
+  }
+});
