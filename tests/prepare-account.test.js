@@ -20,6 +20,10 @@ describe('the .env setup creates', () => {
     expect(source.match(/safeWriteFileSync\(envFile, [^\n]*NEW_ENV_FILE\)/g)).toHaveLength(2);
     expect(source.match(/safeAppendFileSync\([^\n]*\)/g).join('\n')).not.toMatch(/mode|NEW_ENV_FILE/);
     expect(source).not.toMatch(/chmod/);
+    // `key` creates one too, with the same constant and no mode of its own.
+    const bin = fs.readFileSync(new URL('../bin/restless.js', import.meta.url), 'utf8');
+    expect(bin).toContain('else safeWriteFileSync(envFile, `${line}\\n`, NEW_ENV_FILE);');
+    expect(bin).not.toMatch(/0o600|chmod/);
   });
 });
 

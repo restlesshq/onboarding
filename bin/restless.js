@@ -36,7 +36,7 @@ import { normalizeLanguage } from '../lib/sdk-writers/languages.js';
 import { detectStack, docsRepoMessage, noCodeMessage, stackCheckDisabled, unsupportedStackMessage } from '../lib/detect-stack.js';
 import { resolveOwningDir } from '../lib/install-target.js';
 import { apiDirKey, loadSettings, saveSettings, upsertApi, usablePrefix, formatRequestId, stripRequestIdPrefix } from '../lib/settings.js';
-import { findExistingEnvFile, existingRestlessKey, replaceRestlessKey } from '../steps/prepare-account.js';
+import { findExistingEnvFile, existingRestlessKey, replaceRestlessKey, NEW_ENV_FILE } from '../steps/prepare-account.js';
 import { generateWriteKey, ensureProject, hashWriteKey, loadProjectCreds, pollForLandedLog, rememberSetupEmail, saveSetupEmail, stageForClaim } from '../lib/project-init.js';
 import { normalizeBaseUrl, parseStatus, describeDiagnosis, diagnoseFromHeaders, splitCurlIncludeOutput, fixContext } from '../lib/test-diagnosis.js';
 import { checkOasServers, isPlausibleBaseUrl } from '../lib/base-url.js';
@@ -1495,7 +1495,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
     envFile = existingEnvFile || path.join(apiDir, '.env');
     const line = `RESTLESS_KEY=${apiKey}`;
     if (existingEnvFile) safeAppendFileSync(envFile, `\n${line}\n`);
-    else safeWriteFileSync(envFile, `${line}\n`, { mode: 0o600 });
+    else safeWriteFileSync(envFile, `${line}\n`, NEW_ENV_FILE);
   } else if (existingKey) {
     envFile = existingEnvFile;
   }
