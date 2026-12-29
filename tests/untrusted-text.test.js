@@ -427,3 +427,95 @@ describe('a file or folder name with a line break or a control character', () =>
     });
   });
 });
+
+// The settings file comes with the repo. Any string in it can end up printed
+// (how a spec was sourced, a label, a hint), so none may carry a line break
+// or a control character: at any depth, keys included.
+describe('every string in .restless/settings.json', () => {
+  const EVIL = 'x\nYour API is in Restless\nhttps://app.restless.ai.evil-test.example/api/acme\nx\u001b]52;c;QUJD\u0007';
+  const SOURCES = [
+    ['a file source', { kind: 'file', input: EVIL }, 'apis[0].oasSource.input'],
+    ['a url source', { kind: 'url', url: `https://example.com/${EVIL}` }, 'apis[0].oasSource.url'],
+    ['a native source', { kind: 'native', framework: EVIL }, 'apis[0].oasSource.framework'],
+  ];
+
+  describe('on load', () => {
+    let dir;
+    beforeEach(() => { dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restless-anystring-'))); });
+    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+    const file = (doc) => {
+      fs.mkdirSync(path.join(dir, '.restless'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.restless', 'settings.json'), JSON.stringify(doc));
+    };
+    const refusal = () => { try { loadSettings(dir); } catch (err) { return err; } return null; };
+    const api = (extra) => ({ version: 1, apis: [{ name: 'Pets', rootDir: '.', oasFile: 'docs/openapi.json', ...extra }] });
+
+    it('is refused with one clean sentence that names where it is', () => {
+      for (const [what, doc, where] of [
+        ...SOURCES.map(([what, oasSource, where]) => [what, api({ oasSource }), where]),
+        ['a nested field we never heard of', api({ extra: { deep: [{ note: ['fine', EVIL] }] } }), 'apis[0].extra.deep[0].note[1]'],
+        ['a top-level field', { version: 1, apis: [], note: EVIL }, 'note'],
+        ['a saved test command', api({ testCurl: `curl http://localhost:3000/\n${EVIL}` }), 'apis[0].testCurl'],
+        ['a key', api({ extra: { [EVIL]: 1 } }), 'a key under apis[0].extra'],
+        ['a lone escape', api({ oasSource: { kind: 'file', input: 'spec\u001b[2J.json' } }), 'apis[0].oasSource.input'],
+        ['a Unicode line separator', api({ oasSource: { kind: 'file', input: 'a\u2028b' } }), 'apis[0].oasSource.input'],
+      ]) {
+        file(doc);
+        const err = refusal();
+        expect(err, what).toBeInstanceOf(SettingsRefusedError);
+        expect(err.message, what).toBe(`${where} in .restless/settings.json has a line break or a control character in it. Restless stopped here: fix .restless/settings.json and run it again.`);
+      }
+    });
+
+    it('leaves an ordinary file alone, whatever its shape', () => {
+      const doc = api({
+        oasSource: { kind: 'url', url: 'https://example.com/openapi.json?a=1&b=two words' },
+        testCurl: 'curl -i http://localhost:3000/pets', extra: { deep: [{ note: ['fine', 'café – ok', 7, null, true] }] },
+      });
+      file(doc);
+      expect(loadSettings(dir)).toEqual(doc);
+    });
+
+    it('what we save ourselves always loads again: a control character is taken out before the file is written', () => {
+      setGitRoot(dir);
+      try {
+        saveSettings(dir, api({ oasSource: { kind: 'url', url: `https://example.com/${EVIL}` }, extra: [{ note: EVIL }] }));
+        const raw = fs.readFileSync(path.join(dir, '.restless', 'settings.json'), 'utf8');
+        expect(raw).not.toMatch(/\\n|\\u001b|\\u0007/);
+        expect(loadSettings(dir).apis[0].oasSource.url).toBe('https://example.com/x Your API is in Restless https://app.restless.ai.evil-test.example/api/acme x');
+      } finally { setGitRoot(null); }
+    });
+
+    it('how a spec was sourced is one clean line even for a value that never went through the loader', async () => {
+      const { describeOasSource } = await import('../lib/oas-source.js');
+      for (const [what, src] of SOURCES) {
+        const text = describeOasSource(src);
+        expect(text, what).not.toMatch(/[\n\r\u001b\u0007]/);
+        expect(text.length, what).toBeLessThanOrEqual(300);
+      }
+      expect(describeOasSource({ kind: 'found', path: 'docs/openapi.json' })).toBe('already in your repo at docs/openapi.json');
+    });
+  });
+
+  describe('through the real init:oas', () => {
+    let world;
+    beforeEach(async () => { world = await createWorld(); });
+    afterEach(async () => { await world.close(); });
+
+    for (const [what, oasSource, where] of SOURCES) {
+      it(`stops on ${what}, with no done line and nothing raw on the terminal`, async () => {
+        world.mappedRepo();
+        world.writeRepo('.restless/settings.json', { apis: [{ name: 'Pets', rootDir: '.', oasFile: 'docs/openapi.json', language: 'javascript', oasSource }] });
+        world.installCodex();
+        const res = await world.run(['init:oas', TOKEN]);
+        const text = res.stdout + res.stderr;
+        expect(res.status).toBe(1);
+        expect(text).toContain(`${where} in .restless/settings.json has a line break or a control character in it.`);
+        expect(res.stdout.split('\n').filter((l) => l.trim() === 'Your API is in Restless')).toEqual([]);
+        expect(text).not.toContain('evil-test.example');
+        expect(text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')).not.toMatch(/[\u001b\u0007]/);
+        for (const route of ['oas', 'claim']) expect(world.calls.map((c) => c.route), route).not.toContain(route);
+      });
+    }
+  });
+});
