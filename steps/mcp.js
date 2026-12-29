@@ -9,6 +9,7 @@ import {
   MCP_URL, MCP_NAME, MCP_AGENTS, CLAUDE_SCOPES, WHAT_IT_DOES, accessLines, planFor, detectedAgents,
   mcpDeclined, tilde,
 } from '../lib/mcp.js';
+import { cleanText } from '../lib/clean-text.js';
 import * as debug from '../lib/debug.js';
 
 /**
@@ -198,6 +199,10 @@ function run(bin, args, { stdio = 'pipe', stdin = 'ignore', timeoutMs = QUICK_MS
 
 const lastLine = (text) => String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || '';
 
+// What an agent's own command printed is shown, and is not ours: each line
+// goes out as one clean line. Long enough for a sign-in URL to survive whole.
+const toolLine = (line) => cleanText(line, { max: 2000 });
+
 /** What is about to happen, in full, before the question. */
 function disclosure(target) {
   const where = target.inRepo
@@ -246,14 +251,14 @@ async function add(target, { say, interactive, cwd, env }) {
   const ran = await run(target.bin, target.args, {
     stdin: interactive ? 'inherit' : 'ignore',
     timeoutMs: !target.opensBrowser ? QUICK_MS : interactive ? 0 : SIGN_IN_MS,
-    onLine: (line) => say(`    ${dim(line)}`),
+    onLine: (line) => say(`    ${dim(toolLine(line))}`),
   });
   // Codex writes the entry and then signs in, so a sign-in that fails or is
   // abandoned still leaves the server added. What is on disk decides.
   const there = planFor(target.agent, { cwd, env, scope: target.scope }).status === 'configured';
   if (ran.code !== 0 && !there) {
     const error = ran.error || (ran.timedOut ? 'it took too long and was stopped' : lastLine(ran.out)) || `it exited with code ${ran.code}`;
-    return { status: 'failed', error };
+    return { status: 'failed', error: cleanText(error, { max: 300 }) };
   }
   return { status: 'added', signedIn: /successfully logged in/i.test(ran.out) };
 }
