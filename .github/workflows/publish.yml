@@ -1,0 +1,276 @@
+name: Publish
+
+# Pushing a tag like v0.14.0 publishes that version of `restless` to npm.
+# Nothing else starts this workflow: not a merge, not a pull request, not a
+# button. See RELEASING.md for the steps.
+#
+# HOW IT LOGS IN. npm trusted publishing (OIDC). No npm token is stored in this
+# repo. The `publish` job asks GitHub for a short-lived identity token, and npm
+# swaps it for a publish credential only if the repo, the workflow file name
+# and the environment name match what is set on npmjs.com. Each release gets a
+# provenance statement that links it to the commit and to the run.
+#
+# THREE JOBS, ON PURPOSE.
+#   verify   Runs every check, installs the dependencies and runs the tests. It
+#            cannot publish: it has no `id-token` permission.
+#   publish  Packs a fresh checkout of the same commit and publishes that file.
+#            It is the only job that can get an npm credential, so it never
+#            installs dependencies and never runs a script from the package.
+#   release  Creates the GitHub release. It is the only job that can write to
+#            the repo, and it cannot publish.
+#
+# WHAT THE CHECKS ARE FOR. The checks in `verify` stop mistakes, like a tag on
+# the wrong commit. They are part of this file, and a tag runs the copy of this
+# file at the tagged commit, so they cannot stop someone who is allowed to push
+# a `v*` tag and wants to get around them. The rules on who may push `v*` tags
+# and the protection on the `npm` environment are what stop that.
+#
+# INJECTION RULE. No `${{ }}` expression is put inside a `run:` body. A tag
+# name can hold shell characters, so every value crosses into the shell as an
+# environment variable and is read as "$VAR".
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+# One release at a time, for the whole repo. A second tag waits for the first
+# run to finish. It does not cancel it.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: verify
+    # A fork has no right to publish this package, so do not start there.
+    if: github.repository == 'restlesshq/onboarding'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The full history, so the tag can be checked against main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          # No cache in a release build: a cache is a way in for old or
+          # tampered files.
+          package-manager-cache: false
+
+      - name: Check the tag is v + the version in package.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          plain='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$TAG" =~ $plain ]]; then
+            echo "::error::Tag '$TAG' is not a plain version tag like v1.2.3. This workflow does not publish pre-releases. Nothing was published."
+            exit 1
+          fi
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag '$TAG' does not match package.json, which says version $version. The tag must be v$version. Nothing was published."
+            exit 1
+          fi
+          echo "Tag $TAG matches package.json version $version."
+
+      - name: Check the tagged commit is on main
+        run: |
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          if ! git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' > /dev/null; then
+            echo "::error::Could not find origin/main in this checkout, so the tag cannot be checked against main. Nothing was published."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::The tagged commit $commit is not on main. Tag a commit that has been merged to main. Nothing was published."
+            exit 1
+          fi
+          echo "Commit $commit is on main."
+
+      - name: Check the version is not on npm yet
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          version="$(node -p 'require("./package.json").version')"
+          # Ask for the whole list of versions. A failed lookup must stop the
+          # release, not look like "this version is free".
+          if ! versions="$(npm view "$name" versions --json --registry=https://registry.npmjs.org/)"; then
+            echo "::error::Could not read the published versions of $name from npm. Nothing was published. Try the run again."
+            exit 1
+          fi
+          state="$(VERSIONS="$versions" VERSION="$version" node -e '
+            const list = [].concat(JSON.parse(process.env.VERSIONS));
+            if (list.length === 0 || !list.every(v => typeof v === "string")) throw new Error("not a list of versions");
+            console.log(list.includes(process.env.VERSION) ? "published" : "free");
+          ')" || state=unknown
+          case "$state" in
+            free)
+              echo "$name@$version is not on npm yet."
+              ;;
+            published)
+              echo "::error::$name@$version is already on npm. A version can be published only once. Bump the version in a pull request and tag the new one."
+              exit 1
+              ;;
+            *)
+              echo "::error::Could not understand the list of published versions of $name. Nothing was published. Try the run again."
+              exit 1
+              ;;
+          esac
+
+      - run: npm ci --no-audit --no-fund
+
+      - run: npm test
+
+      # Pack after the tests, the same way a release by hand would. The
+      # `publish` job packs again from a fresh checkout and refuses to go on
+      # unless it gets this exact sha256. So the file that is published is the
+      # file whose hashes are printed here, before anyone approves the release.
+      - name: Pack the tarball and print its hashes
+        id: pack
+        run: |
+          dir="$RUNNER_TEMP/pack"
+          mkdir -p "$dir"
+          npm pack --pack-destination "$dir"
+          set -- "$dir"/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::Expected npm pack to make exactly one .tgz file. Nothing was published."
+            exit 1
+          fi
+          tarball="$1"
+          sha256="$(sha256sum "$tarball" | cut -d' ' -f1)"
+          sha1="$(sha1sum "$tarball" | cut -d' ' -f1)"
+          files="$(tar -tzf "$tarball" | wc -l | tr -d ' ')"
+          # The .tgz bytes depend on the zlib inside Node, so the same files
+          # packed on another machine can give another sha256. The tar inside
+          # does not depend on that. Compare this one across machines.
+          tar_sha256="$(gunzip -c "$tarball" | sha256sum | cut -d' ' -f1)"
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Tarball for this release"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| file | \`$(basename "$tarball")\` |"
+            echo "| commit | \`$commit\` |"
+            echo "| sha256 | \`$sha256\` |"
+            echo "| sha1 (npm calls it shasum) | \`$sha1\` |"
+            echo "| files | $files |"
+            echo "| sha256 of the tar inside | \`$tar_sha256\` |"
+            echo
+            echo "Built with Node $(node --version) and npm $(npm --version). To compare with a tarball you packed yourself, see RELEASING.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: publish
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Add protection to this environment in the repo settings (who may approve,
+    # which tags may use it). The trusted publisher on npmjs.com names it too,
+    # so a job outside this environment gets no npm credential.
+    environment: npm
+    permissions:
+      contents: read
+      # Lets this job ask GitHub for the identity token that npm trades for a
+      # short-lived publish credential.
+      id-token: write # npm trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Keep this the same as in `verify`, or the two tarballs will differ.
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      # npm says trusted publishing needs npm 11.5.1 or newer on Node 22.14.0
+      # or newer. Node 24 comes with a newer npm than that. This check is here
+      # so a later change of Node version fails with a clear message.
+      - name: Check npm is new enough for trusted publishing
+        run: |
+          need=11.5.1
+          have="$(npm --version)"
+          if [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n 1)" != "$need" ]; then
+            echo "::error::npm $have is too old for trusted publishing, which needs $need or newer. Nothing was published."
+            exit 1
+          fi
+          echo "npm $have, Node $(node --version)."
+
+      # No `npm ci` and no scripts in this job. The package has no build step,
+      # so the tarball comes straight from the checkout.
+      - name: Pack again and check it is the tarball that was tested
+        id: pack
+        env:
+          EXPECTED_SHA256: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          dir="$RUNNER_TEMP/pack"
+          mkdir -p "$dir"
+          npm pack --ignore-scripts --pack-destination "$dir"
+          set -- "$dir"/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::Expected npm pack to make exactly one .tgz file. Nothing was published."
+            exit 1
+          fi
+          tarball="$1"
+          sha256="$(sha256sum "$tarball" | cut -d' ' -f1)"
+          if [ "$sha256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::This tarball has sha256 $sha256 but the verify job tested '$EXPECTED_SHA256'. Nothing was published. If the package now needs a build step, this workflow must change. If not, run all jobs again."
+            exit 1
+          fi
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "Tarball sha256 $sha256 is the one the verify job tested."
+
+      # Provenance is on by default with trusted publishing. The flag makes the
+      # publish fail if npm cannot make the statement, where it would otherwise
+      # publish without one. The verbose log is there because npm prints the
+      # reason for a refused login only at that level.
+      - name: Publish to npm
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: npm publish "$TARBALL" --access public --provenance --ignore-scripts --loglevel verbose
+
+      - name: Say what was published
+        env:
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          version="$(node -p 'require("./package.json").version')"
+          {
+            echo "### Published $name@$version"
+            echo
+            echo "The published file has sha256 \`$SHA256\`, the same as in the verify job above."
+            echo "Now run the three \`npm view\` checks in RELEASING.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # This job has no `id-token` permission, so it cannot publish to npm.
+      contents: write # to create the release
+    steps:
+      # If this job fails, the npm release is already out and is fine. Create
+      # the release by hand from the tag.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"

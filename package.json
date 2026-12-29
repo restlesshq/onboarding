@@ -33,6 +33,10 @@
   ],
   "author": "ReadMe <support@readme.io>",
   "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/restlesshq/onboarding.git"
+  },
   "publishConfig": {
     "access": "public"
   },
