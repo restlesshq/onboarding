@@ -129,7 +129,10 @@ jobs:
           fi
           echo "Commit $commit is on main."
 
-      - name: Check the version is not on npm yet
+      # The upload names the dist-tag `latest`, and that turns off the check
+      # npm does by itself against moving `latest` back to an older version.
+      # So that check is done here.
+      - name: Check the version is new and the highest on npm
         run: |
           name="$(node -p 'require("./package.json").name')"
           version="$(node -p 'require("./package.json").version')"
@@ -142,11 +145,20 @@ jobs:
           state="$(VERSIONS="$versions" VERSION="$version" node -e '
             const list = [].concat(JSON.parse(process.env.VERSIONS));
             if (list.length === 0 || !list.every(v => typeof v === "string")) throw new Error("not a list of versions");
-            console.log(list.includes(process.env.VERSION) ? "published" : "free");
+            const plain = v => (/^\d+\.\d+\.\d+$/.test(v) ? v.split(".").map(Number) : null);
+            const mine = plain(process.env.VERSION);
+            if (!mine) throw new Error("not a plain version");
+            const above = o => (o[0] !== mine[0] ? o[0] > mine[0] : o[1] !== mine[1] ? o[1] > mine[1] : o[2] > mine[2]);
+            if (list.includes(process.env.VERSION)) console.log("published");
+            else console.log(list.map(plain).filter(Boolean).some(above) ? "older" : "free");
           ')" || state=unknown
           case "$state" in
             free)
-              echo "$name@$version is not on npm yet."
+              echo "$name@$version is not on npm yet, and is higher than every version there."
+              ;;
+            older)
+              echo "::error::$name@$version is lower than a version that is already on npm. This workflow gives every release the dist-tag latest, so it releases only the highest version. Nothing was published. Publish an older line by hand with its own dist-tag."
+              exit 1
               ;;
             published)
               echo "::error::$name@$version is already on npm. A version can be published only once. Bump the version in a pull request and tag the new one."
@@ -275,8 +287,10 @@ jobs:
       # Provenance is on by default with trusted publishing. The flag makes the
       # command fail if npm cannot make the statement, where it would otherwise
       # go on without one. The registry is named so that no config file can
-      # point this at another one. The verbose log is there because npm prints
-      # the reason for a refused login only at that level.
+      # point this at another one. The dist-tag is named so that a
+      # `publishConfig.tag` in package.json cannot pick another one. The verbose
+      # log is there because npm prints the reason for a refused login only at
+      # that level.
       - name: Hand the tarball to npm
         id: npm
         env:
@@ -290,7 +304,7 @@ jobs:
               exit 1
               ;;
           esac
-          npm "$@" "$TARBALL" --access public --provenance --ignore-scripts --registry=https://registry.npmjs.org/ --loglevel verbose
+          npm "$@" "$TARBALL" --tag latest --access public --provenance --ignore-scripts --registry=https://registry.npmjs.org/ --loglevel verbose
           echo "mode=$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
 
       - name: Say what was done

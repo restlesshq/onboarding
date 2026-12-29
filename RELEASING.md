@@ -49,34 +49,57 @@ One maintainer can do all of this alone.
    same commit again, stops unless it gets the same sha256, and stages that
    file on npm.
 
-4. **Inspect the staged file.** In a terminal where you are logged in to npm,
-   in an empty folder:
+4. **Inspect the stage.** Do not trust a run summary by itself at this step.
+   Someone who has taken over a GitHub account can push a tag that brings its
+   own workflow, approve that run and stage a file. That run shows a green
+   summary with hashes that match, too. So check the stage against things a
+   run cannot fake. In a terminal where you are logged in to npm:
 
    ```sh
    npm stage list restless
    npm stage view <stage-id>
-   npm stage download <stage-id>
-   shasum -a 256 restless-<version>-<stage-id>.tgz
-   gunzip -c restless-<version>-<stage-id>.tgz | shasum -a 256
    ```
 
-   The first command prints the stage id. The fourth must print the `sha256`
-   from the run summary, and the last must print the
-   `sha256 of the tar inside`. If you would rather not rely on the run, compare
-   the last hash with a tarball you pack yourself from the tag (see
-   [Pack your own tarball](#pack-your-own-tarball)).
+   - The list must show **exactly one** stage: the one from the run you
+     checked and approved in step 3. [Reject](#reject-a-stage) any stage you
+     did not start.
+   - The view must show the version you tagged, the tag `latest`, and a
+     "staged by" that you expect. The hash of the file does not cover the
+     dist-tag, so this is the only place to read it.
 
-   If a hash does not match, do not approve. [Reject the stage](#reject-a-stage)
-   and find out why.
+   Then download the staged file, and pack your own from the commit you
+   checked in step 3:
 
-5. **Approve it on npm.** On npmjs.com, open the `restless` package page, the
-   "Staged Packages" tab, then Approve. Or run:
+   ```sh
+   mkdir stage-check && cd stage-check
+   npm stage download <stage-id>
+   shasum restless-<version>-<stage-id>.tgz
+   gunzip -c restless-<version>-<stage-id>.tgz | shasum -a 256
+
+   git clone https://github.com/restlesshq/onboarding.git own && cd own
+   git checkout <sha>
+   npm pack --ignore-scripts
+   gunzip -c restless-<version>.tgz | shasum -a 256
+   ```
+
+   The two `shasum -a 256` lines must print the same hash. That is the hash of
+   the tar inside, which is the same on every machine (see
+   [Pack your own tarball](#pack-your-own-tarball)). Keep the output of the
+   plain `shasum` line for step 6.
+
+   If anything does not match, do not approve.
+   [Reject the stage](#reject-a-stage) and find out why.
+
+5. **Approve it on npm.** Use the id of the file you downloaded:
 
    ```sh
    npm stage approve <stage-id>
    ```
 
-   npm asks for 2FA both ways. The version is now live.
+   npm asks for 2FA. The version is now live. You can also approve that one
+   stage on npmjs.com, on the "Staged Packages" tab of the `restless` package
+   page. Never use a bulk approve there: it can approve a stage you did not
+   inspect.
 
 6. **Check npm.** Use the new version in place of `<version>`:
 
@@ -86,11 +109,11 @@ One maintainer can do all of this alone.
    npm view restless@<version> dist.attestations.provenance.predicateType
    ```
 
-   The first prints the new version. The second prints the same value as
-   `sha1` in the run summary. The third should print
-   `https://slsa.dev/provenance/v1`, which means the release has provenance.
-   See [Check on the first release](#check-on-the-first-release) if it prints
-   nothing.
+   The first prints the new version. The second must print the same value as
+   the plain `shasum` of the file you downloaded in step 4. The third should
+   print `https://slsa.dev/provenance/v1`, which means the release has
+   provenance. See [Check on the first release](#check-on-the-first-release) if
+   it prints nothing.
 
 7. **Create the GitHub release.** The workflow does not do this for a staged
    version, because the version is not live when the run ends.
@@ -171,6 +194,7 @@ The `verify` job stops, and nothing reaches npm, unless all of these hold:
 | The tag is `v` + the `version` in `package.json`, like `v1.2.3` | Delete the tag and push the right one. |
 | The tagged commit is on `main` | Merge the work first, then tag the commit on `main`. |
 | The version is not on npm yet | A version can be published only once. Bump again. |
+| The version is higher than every version on npm | Every release gets the dist-tag `latest`. Publish an older line by hand with its own tag. |
 | `npm ci` and `npm test` pass | Fix it on `main`, then tag the new commit. |
 
 These checks stop mistakes. They do not stop a person who is allowed to push a
@@ -194,7 +218,7 @@ not know, cancel that run.
 ## Pack your own tarball
 
 To compare a staged file or a run summary with a tarball of your own, make a
-fresh clone, check out the tag and run:
+fresh clone, check out the commit and run:
 
 ```sh
 npm pack --ignore-scripts
@@ -268,12 +292,17 @@ Then the workflow runs `npm publish`, the version is live when the `publish`
 job ends, and the `release` job creates the GitHub release. Steps 4, 5 and 7
 above go away.
 
-The line alone is not enough. The trusted publisher on npmjs.com allows staging
-only, and it cannot be edited. Delete it and add it again with `npm publish`
-ticked.
-
 In this mode the approval on GitHub is the last gate, and nothing on npm stands
-behind it. Turn "Prevent self-review" on if you switch.
+behind it. With "Prevent self-review" off, one GitHub account alone could push
+a tag, approve the run and put a version live. So the switch has three steps,
+and the order matters:
+
+1. Turn "Prevent self-review" **on** for the `npm` environment. This is a
+   must, and it comes first. From then on a release needs two maintainers.
+2. Only then, on npmjs.com, delete the trusted publisher and add it again with
+   `npm publish` ticked. It allows staging only today, and it cannot be
+   edited.
+3. Change the line above in a pull request.
 
 ## Roll back
 
@@ -302,15 +331,20 @@ scripts next to your npm login. Publish a file from a fresh clone:
 git clone https://github.com/restlesshq/onboarding.git restless-release
 cd restless-release
 git checkout <sha>                 # the commit on main with the new version
+npm pack --dry-run --ignore-scripts    # read the list of files
+npm pack --ignore-scripts --pack-destination ..
+gunzip -c ../restless-<version>.tgz | shasum -a 256
 npm ci
 npm test
-npm pack --dry-run --ignore-scripts    # read the list of files
-npm pack --ignore-scripts
-gunzip -c restless-<version>.tgz | shasum -a 256
-npm publish restless-<version>.tgz
+gunzip -c ../restless-<version>.tgz | shasum -a 256
+npm publish ../restless-<version>.tgz
 ```
 
-Before the last line, compare the hash with one from somewhere else: the
+The tarball is packed first, before `npm ci` and `npm test`, so no dependency
+code has run in the tree that is packed. The hash is printed twice. Both lines
+must be the same.
+
+Before the last line, also compare the hash with one from somewhere else: the
 `sha256 of the tar inside` from a `verify` run of the same commit if there is
 one, or the hash a second maintainer gets from their own fresh clone. Publishing
 a `.tgz` file runs no scripts from the package.
@@ -378,7 +412,9 @@ up yet, and the workflow refuses that tag name anyway.
 cannot be moved or deleted. And require a review before code reaches `main`:
 either one required approval on `main`, or a required reviewer for
 `.github/workflows/**` and `package.json`. The "on main" check is only as
-strong as the rule for what gets into `main`.
+strong as the rule for what gets into `main`. And limit GitHub Apps with admin
+rights to the repos that need them: an app with admin rights here can change
+the rules above.
 
 **5. Check the npm side.** `npm owner ls restless` must list only the
 maintainers. Each must have 2FA on. Delete any old token that can publish.
